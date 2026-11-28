@@ -19,6 +19,9 @@ permissions:
 concurrency:
   group: claude-issue-${{ github.event.issue.number }}
   cancel-in-progress: false
+  # 既定(single)では待機中の実行が新しいものに置き換えられ、依頼が消える。
+  # max にして、待機中の依頼も順番に処理する(最大100件)
+  queue: max
 
 jobs:
   claude:
