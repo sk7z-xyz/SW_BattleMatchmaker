@@ -1,0 +1,64 @@
+# issueへの @claude コメントでClaudeが動くワークフロー
+# - 起動できるのは、リポジトリ変数 CLAUDE_ALLOWED_USER に設定したGitHubユーザーだけ
+# - issueの作成(opened)では起動しない(報告者がClaudeを起動できないようにするため)
+# - 実行後、API換算の費用の目安をまとめ、Discordのスレッドに通知する
+name: Claude (issueで相談・実装)
+
+on:
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+  id-token: write
+  actions: read
+
+# 同じissueでは1つずつ順番に実行する
+concurrency:
+  group: claude-issue-${{ github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  claude:
+    if: >-
+      contains(github.event.comment.body, '@claude') &&
+      vars.CLAUDE_ALLOWED_USER != '' &&
+      github.event.comment.user.login == vars.CLAUDE_ALLOWED_USER
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: リポジトリを取得
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+
+      - name: Claudeを実行
+        id: claude
+        uses: anthropics/claude-code-action@v1
+        with:
+          # Pro用のトークン(ラズパイで claude setup-token を実行して作成)
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          # 1回の実行の作業量に上限を付ける
+          # テストを実行させたい場合は、例: --allowedTools "Bash(npm test)" を足す
+          claude_args: "--max-turns 15"
+
+      - name: API換算の費用の目安を記録
+        id: cost
+        if: always()
+        env:
+          EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
+        run: bash .github/scripts/cost.sh
+
+      - name: Discordのスレッドに通知
+        if: always()
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          ISSUE_BODY: ${{ github.event.issue.body }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          ISSUE_URL: ${{ github.event.issue.html_url }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          RESULT: ${{ steps.claude.outcome }}
+          COST_USD: ${{ steps.cost.outputs.usd }}
+        run: bash .github/scripts/notify-discord.sh
