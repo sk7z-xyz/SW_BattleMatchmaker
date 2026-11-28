@@ -49,6 +49,8 @@ jobs:
         if: always()
         env:
           EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
+          # 為替レートを取れなかったときの1ドルあたりの円(任意のリポジトリ変数)
+          USD_JPY_RATE: ${{ vars.USD_JPY_RATE }}
         run: bash .github/scripts/cost.sh
 
       - name: Discordのスレッドに通知
@@ -61,4 +63,6 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           RESULT: ${{ steps.claude.outcome }}
           COST_USD: ${{ steps.cost.outputs.usd }}
+          COST_JPY: ${{ steps.cost.outputs.jpy }}
+          COST_RATE: ${{ steps.cost.outputs.rate }}
         run: bash .github/scripts/notify-discord.sh

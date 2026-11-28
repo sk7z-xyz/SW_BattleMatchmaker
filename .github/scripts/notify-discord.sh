@@ -31,7 +31,10 @@ message="${status}(#${ISSUE_NUMBER})
 issue: ${ISSUE_URL}
 実行ログ: ${RUN_URL}"
 
-if [[ -n "${COST_USD:-}" ]]; then
+if [[ -n "${COST_JPY:-}" ]]; then
+  message="${message}
+API換算の目安: 約${COST_JPY}円(\$${COST_USD}、1ドル=${COST_RATE}円。Proの枠なので請求なし)"
+elif [[ -n "${COST_USD:-}" ]]; then
   message="${message}
 API換算の目安: \$${COST_USD}"
 fi
