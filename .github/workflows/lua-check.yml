@@ -1,0 +1,44 @@
+# Luaの構文チェック
+# Stormworks のスクリプトは Lua 5.3 なので、luac5.3 -p で構文だけを確かめる。
+# Claude が作ったPRも含め、壊れたスクリプトをマージする前に気づけるようにする。
+name: Lua の構文チェック
+
+on:
+  pull_request:
+    paths:
+      - '**/*.lua'
+      - '.github/workflows/lua-check.yml'
+  push:
+    branches: [main]
+    paths:
+      - '**/*.lua'
+
+permissions:
+  contents: read
+
+jobs:
+  syntax:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: リポジトリを取得
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+
+      - name: Lua 5.3 を入れる
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq lua5.3
+
+      - name: 構文を確かめる
+        run: |
+          status=0
+          while IFS= read -r -d '' file; do
+            if luac5.3 -p "$file"; then
+              echo "OK: $file"
+            else
+              status=1
+            fi
+          done < <(git ls-files -z '*.lua')
+          exit "$status"
