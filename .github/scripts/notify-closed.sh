@@ -27,10 +27,16 @@ case "${STATE_REASON:-}" in
   *) status="この報告の対応が終わりました" ;;
 esac
 
-# このissueを閉じた、マージ済みのPRを探す
-pr_url="$(gh api --paginate "repos/${REPO}/issues/${ISSUE_NUMBER}/timeline?per_page=100" \
-  --jq '.[] | select(.event == "cross-referenced") | .source.issue
-        | select(.pull_request.merged_at != null) | .html_url' 2>/dev/null | tail -n 1 || true)"
+# このissueを閉じたPRを探す。
+# 最後の「閉じた」記録にコミットがあれば、そのコミットを含むPRが閉じたもの。
+# 手で閉じたとき(コミットなし)は、PRは出さない。
+pr_url=""
+close_commit="$(gh api --paginate "repos/${REPO}/issues/${ISSUE_NUMBER}/timeline?per_page=100" \
+  --jq '.[] | select(.event == "closed") | .commit_id // ""' 2>/dev/null | tail -n 1 || true)"
+if [[ -n "${close_commit}" ]]; then
+  pr_url="$(gh api "repos/${REPO}/commits/${close_commit}/pulls" \
+    --jq '[.[] | select(.merged_at != null)] | first | .html_url // ""' 2>/dev/null || true)"
+fi
 
 # 実行ごとに記録した費用を合計する
 total_usd="$( { printf '%s\n' "${body}" | grep -oE '<!-- claude-cost-usd:[0-9.]+' || true; } | sed 's/.*://' \
