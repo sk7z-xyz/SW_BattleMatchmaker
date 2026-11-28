@@ -80,7 +80,9 @@ jobs:
         run: bash .github/scripts/record-cost.sh
 
       - name: Discordのスレッドに通知
-        if: always()
+        # 通知先のスレッドはissue本文の目印から読むので、botが作ったissue
+        # (作成者が CLAUDE_ALLOWED_USER)のときだけ通知する
+        if: always() && github.event.issue.user.login == vars.CLAUDE_ALLOWED_USER
         env:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
           ISSUE_BODY: ${{ github.event.issue.body }}

@@ -13,8 +13,14 @@ permissions:
 
 jobs:
   notify:
-    # Discordから作ったissueの本文には、botがスレッドの目印を入れている
-    if: contains(github.event.issue.body, '<!-- discord-thread:')
+    # Discordから作ったissueだけを対象にする。
+    # - 本文には、botがスレッドの目印を入れている
+    # - botは開発者のトークンでissueを作るので、作成者は CLAUDE_ALLOWED_USER になる。
+    #   公開リポジトリでは誰でも目印入りのissueを作って閉じられるので、作成者も確かめる
+    if: >-
+      contains(github.event.issue.body, '<!-- discord-thread:') &&
+      vars.CLAUDE_ALLOWED_USER != '' &&
+      github.event.issue.user.login == vars.CLAUDE_ALLOWED_USER
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
