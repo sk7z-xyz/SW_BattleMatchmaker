@@ -39,6 +39,34 @@ elif [[ -n "${COST_USD:-}" ]]; then
 API換算の目安: \$${COST_USD}"
 fi
 
+# Claudeが「このまま実装できる」と判断したら、実装するかを聞く。
+# 判定は Claude(CLAUDE_BOT_LOGIN)のコメントの最後の行だけを見る。
+# 他の人がコメントに同じ文を書いても、聞かないようにするため。
+ready=""
+if [[ "${RESULT:-}" == "success" && -n "${GH_TOKEN:-}" && -n "${REPO:-}" ]]; then
+  bot_login="${CLAUDE_BOT_LOGIN:-claude[bot]}"
+  last_body="$(gh api --paginate "repos/${REPO}/issues/${ISSUE_NUMBER}/comments?per_page=100" \
+      --jq ".[] | select(.user.login == \"${bot_login}\") | .body | @base64" 2>/dev/null \
+    | tail -n 1 | base64 -d 2>/dev/null || true)"
+  # 「実装準備: OK / NG」だけの行のうち、最後のものを使う。
+  # (claude-code-action がコメントの末尾にリンクなどを足しても読めるようにする)
+  last_line="$(printf '%s\n' "${last_body}" \
+    | sed -e 's/\r$//' -e 's/^[[:space:]`*>-]*//' -e 's/[[:space:]`*]*$//' \
+    | grep -E '^実装準備: (OK|NG)$' | tail -n 1 || true)"
+  if [[ "${last_line}" == "実装準備: OK" ]]; then
+    ready="yes"
+  fi
+fi
+
+if [[ -n "${ready}" ]]; then
+  # この文を、Discordのbotが目印にして 🆗/🆖 を付ける
+  message="${message}
+
+Claudeは、このまま実装できると判断しました。
+実装しますか？ 🆗(実装してPRを作る) / 🆖(まだ相談を続ける)
+選べるのは開発者だけです。"
+fi
+
 # メンションが飛ばないよう allowed_mentions を空にする
 payload="$(jq -n --arg content "${message}" '{content: $content, allowed_mentions: {parse: []}}')"
 
