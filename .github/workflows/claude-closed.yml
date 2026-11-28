@@ -1,0 +1,35 @@
+# Discordから作ったissueが閉じられたら、Discordのスレッドに知らせる
+# - 修正のPRと、Claudeの費用(API換算)の合計を通知する
+# - Discordのbotがこれを見て、報告者に知らせてスレッドをアーカイブする
+name: Claude (issueの対応終了を通知)
+
+on:
+  issues:
+    types: [closed]
+
+permissions:
+  issues: read
+  pull-requests: read
+
+jobs:
+  notify:
+    # Discordから作ったissueの本文には、botがスレッドの目印を入れている
+    if: contains(github.event.issue.body, '<!-- discord-thread:')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: リポジトリを取得
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+
+      - name: Discordのスレッドに通知
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          ISSUE_URL: ${{ github.event.issue.html_url }}
+          STATE_REASON: ${{ github.event.issue.state_reason }}
+          USD_JPY_RATE: ${{ vars.USD_JPY_RATE }}
+        run: bash .github/scripts/notify-closed.sh

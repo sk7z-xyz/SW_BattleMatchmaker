@@ -45,12 +45,15 @@ jobs:
         with:
           # Pro用のトークン(ラズパイで claude setup-token を実行して作成)
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          # 1回の実行の作業量に上限を付ける
+          # --model: 実装の依頼(botが目印 <!-- claude-mode:implement --> を付ける)はOpus、
+          #   それ以外の相談・調査はSonnetで動かす
+          # --max-turns: 1回の実行の作業量の上限(実装は40、相談は15)
           # テストを実行させたい場合は、例: --allowedTools "Bash(npm test)" を足す
           # --append-system-prompt: 毎回の決まりごと。Discordの通知(notify-discord.sh)は
           # Claudeの返信の「実装準備: OK」の行を見て、実装するかを聞く
           claude_args: >-
-            --max-turns 15
+            --model ${{ contains(github.event.comment.body, '<!-- claude-mode:implement -->') && 'opus' || 'sonnet' }}
+            --max-turns ${{ contains(github.event.comment.body, '<!-- claude-mode:implement -->') && '40' || '15' }}
             --append-system-prompt "このリポジトリの決まりごと:
             (1) 実装やPRの作成を頼まれていない相談への返信では、最後の行に『実装準備: OK』か『実装準備: NG』のどちらか1つだけを、その文字のまま単独の行で書くこと。
             質問が残っておらず、提案した1つの方針でそのまま実装できるときだけOK、開発者の判断や回答が必要な点が残っているときや案が複数あるときはNG。
@@ -65,6 +68,16 @@ jobs:
           # 為替レートを取れなかったときの1ドルあたりの円(任意のリポジトリ変数)
           USD_JPY_RATE: ${{ vars.USD_JPY_RATE }}
         run: bash .github/scripts/cost.sh
+
+      - name: 費用をissueに記録(対応終了のときに合計する)
+        if: always() && steps.cost.outputs.usd != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          RUN_ID: ${{ github.run_id }}
+          COST_USD: ${{ steps.cost.outputs.usd }}
+        run: bash .github/scripts/record-cost.sh
 
       - name: Discordのスレッドに通知
         if: always()
