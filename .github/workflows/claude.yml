@@ -25,6 +25,10 @@ jobs:
       github.event.comment.user.login == vars.CLAUDE_ALLOWED_USER
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    # 費用の記録(record-cost ジョブ)で使う
+    outputs:
+      issue_number: ${{ steps.link.outputs.issue_number }}
+      usd: ${{ steps.cost.outputs.usd }}
     # 同じissueでは1つずつ順番に実行する。
     # ワークフロー全体ではなくジョブに付けるので、上の条件で飛ばされた実行
     # (CLAUDE_ALLOWED_USER 以外のコメント)は順番待ちに入らない。
@@ -87,15 +91,6 @@ jobs:
           USD_JPY_RATE: ${{ vars.USD_JPY_RATE }}
         run: bash .github/scripts/cost.sh
 
-      - name: 費用をissueに記録(対応終了のときに合計する)
-        if: always() && steps.cost.outputs.usd != '' && steps.link.outputs.issue_number != ''
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          ISSUE_NUMBER: ${{ steps.link.outputs.issue_number }}
-          RUN_ID: ${{ github.run_id }}
-          COST_USD: ${{ steps.cost.outputs.usd }}
-        run: bash .github/scripts/record-cost.sh
 
       - name: Discordのスレッドに通知
         # 通知先のスレッドはissue本文の目印から読むので、botが作ったissue
@@ -122,3 +117,30 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
         run: bash .github/scripts/notify-discord.sh
+
+  # 費用を issue の本文に書き足す(対応終了のときに合計する)。
+  # issue とその PR の実行は concurrency の単位が別なので、同じ issue の本文を同時に書き換えて
+  # 片方の記録が消えないよう、対応する issue の番号ごとに1つずつ処理する
+  record-cost:
+    needs: claude
+    if: always() && needs.claude.outputs.usd != '' && needs.claude.outputs.issue_number != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: claude-cost-${{ needs.claude.outputs.issue_number }}
+      cancel-in-progress: false
+      queue: max
+    steps:
+      - name: リポジトリを取得
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+
+      - name: 費用をissueに記録
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          ISSUE_NUMBER: ${{ needs.claude.outputs.issue_number }}
+          RUN_ID: ${{ github.run_id }}
+          COST_USD: ${{ needs.claude.outputs.usd }}
+        run: bash .github/scripts/record-cost.sh
