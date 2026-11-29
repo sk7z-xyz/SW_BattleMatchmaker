@@ -425,10 +425,10 @@ CENTER の地表高度は、RED-BLUE 間の水平距離が 6,000 m 未満の場�
 | コマンド | 短縮コマンド | 説明 |
 | --- | --- | --- |
 | `?mm iff create` | なし | 現在位置へ IFF 送信機を 1 台追加します。 |
-| `?mm iff create all` | なし | 既存 IFF 送信機を全削除し、固定 4 地点へ再配置します。 |
+| `?mm iff create all` | なし | 固定 IFF 送信機を全削除し、固定 4 地点へ再配置します。北極判定はせず、旗(空母)用の IFF には触れません。 |
 | `?mm iff delete` | なし | プレイヤーに最も近い IFF 送信機を 1 台削除します。 |
-| `?mm iff delete all` | なし | IFF 送信機をすべて削除します。 |
-| `?mm iff list` | なし | IFF 送信機の vehicle ID と座標一覧を表示します。 |
+| `?mm iff delete all` | なし | 固定 IFF 送信機をすべて削除します。旗(空母)用の IFF は削除しません。 |
+| `?mm iff list` | なし | IFF 送信機の vehicle ID と座標一覧を表示します。旗(空母)用の IFF も `Flag IFF senders` として表示します。 |
 
 IFF 5 コマンドには、現行 `script.lua` 上で Auth / Admin 条件がありません。
 
@@ -635,6 +635,18 @@ VIP は `peer_id` ではなく SteamID64 で識別するため、再接続後も
 | 3 | -18855 | 5 | -5100 |
 | 4 | 10745 | 5 | -8500 |
 
+#### 旗(空母)に合わせた IFF
+
+IFF アンテナの電波範囲は 20km です。`?mm flag` で RED / BLUE の旗(空母のテレポートを含む)を置いたときと、旗を削除したときに、両方の旗の位置から IFF の配置を毎回計算し直します。今ある旗用 IFF との差分で追加と削除をします。`swap_flag` は旗の位置の集合を変えないため、配置し直しません。
+
+- 空母の旗には、旗の 5m 下(空母の船体の内側、海面より上)に 1 台置きます。
+- 陸の旗は、北極(`z > 50000`)のときだけ、旗の 15m 下(地面の下、海面より上)に 1 台置きます。北極より南では固定 IFF があるため置きません。
+- 両方の旗に IFF があり、距離 d が 40km 以下のときは、2 隻の中点から 2 隻を結ぶ線に垂直な方向へ d/2 ずらした 2 点(高さ 5m)にも置き、ひし形の計 4 台にします。
+- d が 40km を超えるときは、1 隻目(相手の旗がまだ無いときに置いた側)の分だけ置きます。2 隻目が後から 40km 以内に入ったら、2 隻目の分と左右 2 台を追加します。
+- RED と BLUE の両方が北極にあるときは、北極より南にある固定 IFF を削除します。どちらかの旗が北極より南に戻るか削除されたら、固定 4 地点へ IFF を戻します。
+- 旗用 IFF は `g_savedata.iff_dynamic_vehicles` で固定 IFF と別に管理します。
+- 定数は `script.lua` の `g_iff_north_z`、`g_iff_pair_max_distance`、`g_iff_carrier_depth`、`g_iff_land_depth`、`g_iff_min_y`、`g_iff_side_y` です。
+
 試合開始時とスクリプト初期化時に RED、BLUE、PINK 用のランダム周波数を生成します。YLW は 4 番目の標準チームのため、現行 IFF 配信対象外です。
 
 - 登録済み生存車両の `mm_iff_freq` キーパッドへ自チーム周波数を書き込みます。
@@ -792,7 +804,7 @@ README の各仕様は、主に次の [`script.lua`](./script.lua) の定義・�
 | CENTER 縮小戦域 | `updateCenterFlag`、`getFlagMapRadius`、`updateCenterInfoPopups`、`updateBoundaryWarningPopups`、`updateCenterBoundaryExplosions` |
 | 航空・地上基地と旗 | `airports`、`ground_base`、`assignAirbases`、`assignGroundBase`、`spawnFlagAtAdjustedAltitude`、`spawnFlagAt`、`swapFlagPositions` |
 | 補給・弾薬 | `g_ammo_supply_buttons`、`g_item_supply_buttons`、`onButtonPress`、`spawnSupply` |
-| IFF | `g_iff_spawn_positions`、`generateIffFreqs`、`createIffSender`、`encodeCoords`、`buildNameTokens`、`onTick` 内 IFF 更新 |
+| IFF | `g_iff_spawn_positions`、`generateIffFreqs`、`createIffSender`、`updateIffLayout`、`encodeCoords`、`buildNameTokens`、`onTick` 内 IFF 更新 |
 | WebMap | `requestWebMapVehicleCache`、`requestWebMapVehicleRestore`、`handleWebMapCacheEvent`、`bindVehicleTeamToWebMap`、`getWebMapBattleAreaPayload`、`sendWebMapBattleArea` |
 | 自動バトル | `scheduleAutoBattle`、`processAutoBattle` |
 | 空母・旗連動・空母 HP | `g_aircraft_carrier_parts`、`spawnAircraftCarrier`、`deleteAircraftCarrier`、`requestTeamFlagPlacement`、`spawnCarrierFlag`、`updateAircraftCarrierHp`、`addAircraftCarrierDamage`、`classifyCarrierDamage`、`isAircraftCarrierDestroyed`、`updateCarrierMissileCleanup` |

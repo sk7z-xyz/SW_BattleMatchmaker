@@ -685,6 +685,8 @@ g_default_savedata={
 	auto_auth			=property.checkbox("Auto Auth", true),
 	sunk_depth			=property.slider("Sunk Depth", -100, 200, 1, 1),
 	iff_vehicles		={},
+	iff_dynamic_vehicles	={},	-- 旗(空母)に合わせて自動配置した IFF: {{vehicle_id=, x=, y=, z=}, ...}
+	iff_fixed_auto_removed	=false,	-- 両旗が北極にあるため固定 IFF を自動で消したか
 	aircraft_carrier	={vehicle_ids={}, transforms={}},
 	auto_link_on_spawn	=true,
 	shuffle_history		={},
@@ -1654,6 +1656,14 @@ g_iff_spawn_positions={
 	{10745,  5,  -8500},
 }
 
+-- 旗(空母)に合わせた IFF の自動配置。IFF アンテナの電波範囲は 20km。
+g_iff_north_z=50000          -- z がこれより大きい位置を北極とみなす
+g_iff_pair_max_distance=40000 -- 2隻の距離がこれ以下なら2隻目と黄2台(ひし形)を置く
+g_iff_carrier_depth=5        -- 空母の旗から下へずらす量(空母の船体の内側)
+g_iff_land_depth=15          -- 陸の旗から下へずらす量(地面の下)
+g_iff_min_y=1                -- 海面より上に置くための下限
+g_iff_side_y=5               -- 黄(ひし形の左右)の IFF の高さ
+
 -- Resolve airports coordinates from tile names.
 -- If airport.x and airport.z are 0 or nil, try to get world coordinates using server.getTileTransform.
 -- Returns number of resolved entries.
@@ -1896,6 +1906,7 @@ function createIffSenderAt(peer_id)
 	local vehicle_id=spawnAddonVehicle('iff_sender', pos)
 	if vehicle_id then
 		table.insert(g_savedata.iff_vehicles, vehicle_id)
+		g_iff_keypad_cache={}  -- 追加した IFF にも全キーを書き込む
 		announce('IFF sender spawned. vehicle_id='..vehicle_id, peer_id)
 	else
 		announce('IFF sender spawn failed.', peer_id)
@@ -1903,8 +1914,8 @@ function createIffSenderAt(peer_id)
 	showIffList(peer_id)
 end
 
-function createIffSender(peer_id)
-	deleteIffSender()
+-- 固定 4 地点へ IFF を置く(既存の IFF は消さない)。
+function spawnFixedIffSenders(peer_id)
 	for _,p in ipairs(g_iff_spawn_positions) do
 		local pos=matrix.translation(p[1], p[2], p[3])
 		local vehicle_id=spawnAddonVehicle('iff_sender', pos)
@@ -1915,6 +1926,14 @@ function createIffSender(peer_id)
 			announce('IFF sender spawn failed at '..p[1]..','..p[3], peer_id)
 		end
 	end
+	g_iff_keypad_cache={}
+end
+
+function createIffSender(peer_id)
+	deleteIffSender()
+	spawnFixedIffSenders(peer_id)
+	-- 北極判定はしない。次に旗が北極内へ置かれたときに、陸側は再び消える。
+	g_savedata.iff_fixed_auto_removed=false
 	if peer_id then showIffList(peer_id) end
 end
 
@@ -1929,6 +1948,7 @@ function deleteIffSender(peer_id)
 		for vid in pairs(to_despawn) do
 			server.despawnVehicle(vid, true)
 		end
+		g_iff_keypad_cache={}
 		announce('IFF senders despawned.', peer_id or -1)
 	else
 		if peer_id then
@@ -1978,7 +1998,8 @@ function deleteIffSenderNearest(peer_id)
 end
 
 function showIffList(peer_id)
-	if not g_savedata.iff_vehicles or #g_savedata.iff_vehicles==0 then
+	local dynamic=g_savedata.iff_dynamic_vehicles or {}
+	if (not g_savedata.iff_vehicles or #g_savedata.iff_vehicles==0) and #dynamic==0 then
 		announce('IFF senders: none', peer_id)
 		return
 	end
@@ -1992,7 +2013,150 @@ function showIffList(peer_id)
 			text=text..string.format(' #%d vid=%d (invalid)\n', i, vid)
 		end
 	end
+	if #dynamic>0 then
+		text=text..'Flag IFF senders ('..#dynamic..'):\n'
+		for i,e in ipairs(dynamic) do
+			text=text..string.format(' #%d vid=%d x=%.0f y=%.0f z=%.0f\n', i, e.vehicle_id, e.x, e.y, e.z)
+		end
+	end
 	announce(text, peer_id)
+end
+
+-- 全 IFF(固定 + 旗用)の vehicle_id を返す。
+function getAllIffVehicleIds()
+	local ids={}
+	for _,vid in ipairs(g_iff_vehicles) do ids[#ids+1]=vid end
+	for _,e in ipairs(g_savedata.iff_dynamic_vehicles or {}) do ids[#ids+1]=e.vehicle_id end
+	return ids
+end
+
+function isIffNorth(z)
+	return z~=nil and z>g_iff_north_z
+end
+
+-- RED/BLUE の旗の配置を記録する。1隻目 = 相手の旗がまだ無いときに置いた側。
+function noteIffFlagPlaced(name)
+	local other=name=='RED' and 'BLUE' or 'RED'
+	local first=g_savedata.iff_first_team
+	if not g_flag_assignments[other] then
+		g_savedata.iff_first_team=name
+	elseif not first or not g_flag_assignments[first] then
+		g_savedata.iff_first_team=other
+	end
+	g_iff_layout_dirty=true
+end
+
+-- 旗(空母)の IFF を置く位置。空母は常に、陸の旗は北極のときだけ。
+function getIffFlagPosition(name)
+	local a=g_flag_assignments[name]
+	if not a or not a.x or not a.z then return nil end
+	local flag=g_savedata.flag_vehicles[name]
+	local on_carrier=flag and flag.on_carrier
+	if not on_carrier and not isIffNorth(a.z) then return nil end
+	local depth=on_carrier and g_iff_carrier_depth or g_iff_land_depth
+	local y=math.max((tonumber(a.y) or g_iff_side_y)-depth, g_iff_min_y)
+	return {x=a.x, y=y, z=a.z}
+end
+
+-- 両方の旗の位置から必要な IFF の位置を計算し直す。
+function computeIffLayout()
+	local first=g_savedata.iff_first_team
+	if first and not g_flag_assignments[first] then first=nil end
+	if not first then
+		if g_flag_assignments.RED then first='RED' elseif g_flag_assignments.BLUE then first='BLUE' end
+	end
+	g_savedata.iff_first_team=first
+	if not first then return {} end
+	local second=first=='RED' and 'BLUE' or 'RED'
+	local p1=getIffFlagPosition(first)
+	local p2=getIffFlagPosition(second)
+	if p1 and p2 then
+		local dx=p2.x-p1.x
+		local dz=p2.z-p1.z
+		local d=math.sqrt(dx*dx+dz*dz)
+		-- 40km を超えて離れているときは 1隻目だけ。
+		if d>g_iff_pair_max_distance or d<1 then return {p1} end
+		-- 中点から 2隻を結ぶ線に垂直な方向へ d/2 ずらした 2点(黄)でひし形にする。
+		local mx,mz=(p1.x+p2.x)/2,(p1.z+p2.z)/2
+		local nx,nz=-dz/2,dx/2
+		return {
+			p1, p2,
+			{x=mx+nx, y=g_iff_side_y, z=mz+nz},
+			{x=mx-nx, y=g_iff_side_y, z=mz-nz},
+		}
+	end
+	return {p1 or p2}
+end
+
+-- 旗(空母)に合わせて IFF を差分で置き直し、北極のときは固定 IFF を消す/戻す。
+function updateIffLayout()
+	g_iff_layout_dirty=false
+	g_savedata.iff_dynamic_vehicles=g_savedata.iff_dynamic_vehicles or {}
+	local dynamic=g_savedata.iff_dynamic_vehicles
+	local wanted=computeIffLayout()
+	local changed=false
+
+	local used={}
+	local missing={}
+	for _,w in ipairs(wanted) do
+		local found=nil
+		for i,e in ipairs(dynamic) do
+			if not used[i] and math.abs(e.x-w.x)<1 and math.abs(e.y-w.y)<1 and math.abs(e.z-w.z)<1 then
+				found=i
+				break
+			end
+		end
+		if found then used[found]=true else missing[#missing+1]=w end
+	end
+	for i=#dynamic,1,-1 do
+		if not used[i] then
+			server.despawnVehicle(dynamic[i].vehicle_id, true)
+			table.remove(dynamic,i)
+			changed=true
+		end
+	end
+	for _,w in ipairs(missing) do
+		local vehicle_id=spawnAddonVehicle('iff_sender', matrix.translation(w.x, w.y, w.z))
+		if vehicle_id then
+			dynamic[#dynamic+1]={vehicle_id=vehicle_id, x=w.x, y=w.y, z=w.z}
+			changed=true
+		else
+			announce(string.format('Flag IFF sender spawn failed at %.0f,%.0f', w.x, w.z), -1)
+		end
+	end
+
+	-- 両方の旗が北極にあるとき、メイン島(北極より南)の固定 IFF は届かないので消す。
+	local red=g_flag_assignments.RED
+	local blue=g_flag_assignments.BLUE
+	local both_north=red and blue and isIffNorth(red.z) and isIffNorth(blue.z)
+	if both_north then
+		local removed=false
+		for i=#g_savedata.iff_vehicles,1,-1 do
+			local vid=g_savedata.iff_vehicles[i]
+			local pos,ok=server.getVehiclePos(vid)
+			local z=nil
+			if ok then
+				local _,_,vz=matrix.position(pos)
+				z=vz
+			end
+			if not isIffNorth(z) then
+				server.despawnVehicle(vid, true)
+				table.remove(g_savedata.iff_vehicles,i)
+				removed=true
+			end
+		end
+		if removed then
+			g_savedata.iff_fixed_auto_removed=true
+			changed=true
+		end
+	elseif g_savedata.iff_fixed_auto_removed then
+		-- どちらかの旗が北極より南に戻ったら固定 IFF を戻す。
+		g_savedata.iff_fixed_auto_removed=false
+		spawnFixedIffSenders(-1)
+		changed=true
+	end
+
+	if changed then g_iff_keypad_cache={} end
 end
 
 g_command_aliases={
@@ -2192,6 +2356,7 @@ function onCreate(is_world_create)
 	end
 
 	g_iff_vehicles=g_savedata.iff_vehicles
+	g_savedata.iff_dynamic_vehicles=g_savedata.iff_dynamic_vehicles or {}
 
 	if is_world_create then
 		createIffSender(0)
@@ -3326,6 +3491,7 @@ function onTick()
 	processPendingVehicleDespawns()
 	updateWebMapRestoreLinks()
 	updatePendingCenterFlagSpawns()
+	if g_iff_layout_dirty then updateIffLayout() end
 
 	-- process queued server.command calls (deferred to allow addons to be ready)
 	for i=#g_pending_server_commands,1,-1 do
@@ -3462,7 +3628,8 @@ function onTick()
 	end
 
 	-- IFF キーパッド更新（毎tick）
-	if #g_iff_vehicles>0 then
+	local all_iff_vehicles=getAllIffVehicleIds()
+	if #all_iff_vehicles>0 then
 		-- 送信すべき値をまとめて計算（encodeCoords は1回のみ）
 		local iff_writes={}  -- {{key, value}, ...}
 		for team_idx,team_name in ipairs(g_default_teams) do
@@ -3488,7 +3655,7 @@ function onTick()
 			iff_writes['mm_iff_freq_'..team_idx]=g_iff_freq[team_idx]
 		end
 		-- 差分のみ全 IFF ビークルに書き込み
-		for _,iff_vid in ipairs(g_iff_vehicles) do
+		for _,iff_vid in ipairs(all_iff_vehicles) do
 			for k,v in pairs(iff_writes) do
 				if g_iff_keypad_cache[k]~=v then
 					server.setVehicleKeypad(iff_vid,k,v)
@@ -3768,6 +3935,13 @@ function processPendingVehicleDespawns()
 			for i=#g_savedata.iff_vehicles,1,-1 do
 				if g_savedata.iff_vehicles[i]==vehicle_id then
 					table.remove(g_savedata.iff_vehicles,i)
+				end
+			end
+		end
+		if g_savedata.iff_dynamic_vehicles then
+			for i=#g_savedata.iff_dynamic_vehicles,1,-1 do
+				if g_savedata.iff_dynamic_vehicles[i].vehicle_id==vehicle_id then
+					table.remove(g_savedata.iff_dynamic_vehicles,i)
 				end
 			end
 		end
@@ -6138,7 +6312,10 @@ function spawnFlag(peer_id, name)
 		elseif name == 'BLUE' then
 			g_flag_assignments.BLUE = { idx = -1, name = name, x = tonumber(x), z = tonumber(z), y = y }
 		end
-		if name == 'RED' or name == 'BLUE' then updateCenterFlag() end
+		if name == 'RED' or name == 'BLUE' then
+			updateCenterFlag()
+			noteIffFlagPlaced(name)
+		end
 		markWebMapBattleAreaVisibleIfComplete()
 		sendWebMapBattleArea(true)
 	end
@@ -6206,7 +6383,10 @@ function spawnFlagAtDirect(peer_id, name, x, z, y, flag_under_spawn, flag_compon
 		elseif name == 'BLUE' then
 			g_flag_assignments.BLUE = { idx = -1, name = name, x = tonumber(x), z = tonumber(z), y = y }
 		end
-		if name == 'RED' or name == 'BLUE' then updateCenterFlag() end
+		if name == 'RED' or name == 'BLUE' then
+			updateCenterFlag()
+			noteIffFlagPlaced(name)
+		end
 		markWebMapBattleAreaVisibleIfComplete()
 		sendWebMapBattleArea(true)
 		return vehicle_id
@@ -6346,7 +6526,11 @@ function despawnFlag(peer_id, name, keep_carrier)
 		g_savedata.flag_vehicles[name]=nil
 	end
 	if name=='RED' or name=='BLUE' then g_webmap_battle_area_visible=false end
-	if not keep_carrier and (name=='RED' or name=='BLUE') then g_flag_assignments[name]=nil end
+	if not keep_carrier and (name=='RED' or name=='BLUE') then
+		g_flag_assignments[name]=nil
+		-- 旗の置き直し(despawn→spawn)は同じ tick で終わるので、IFF は次の tick にまとめて置き直す。
+		g_iff_layout_dirty=true
+	end
 	sendWebMapBattleArea(true)
 	return true
 end
@@ -7215,4 +7399,5 @@ end
 g_name_tx={}
 g_name_rx={}
 g_iff_keypad_cache={}  -- {[vid]={[key]=value}}
+g_iff_layout_dirty=false  -- true なら次の tick で updateIffLayout() を呼ぶ
 g_decoded_names={}
