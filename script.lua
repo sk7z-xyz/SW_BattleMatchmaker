@@ -1938,6 +1938,8 @@ function createIffSender(peer_id)
 end
 
 function deleteIffSender(peer_id)
+	-- 手動で消したら、自動で消した固定 IFF の復活はしない。
+	g_savedata.iff_fixed_auto_removed=false
 	if g_savedata.iff_vehicles and #g_savedata.iff_vehicles>0 then
 		local to_despawn={}
 		for _,vid in ipairs(g_savedata.iff_vehicles) do
@@ -1959,6 +1961,7 @@ function deleteIffSender(peer_id)
 end
 
 function deleteIffSenderNearest(peer_id)
+	g_savedata.iff_fixed_auto_removed=false
 	if not g_savedata.iff_vehicles or #g_savedata.iff_vehicles==0 then
 		announce('IFF sender not found.', peer_id)
 		showIffList(peer_id)
@@ -2028,6 +2031,17 @@ function getAllIffVehicleIds()
 	for _,vid in ipairs(g_iff_vehicles) do ids[#ids+1]=vid end
 	for _,e in ipairs(g_savedata.iff_dynamic_vehicles or {}) do ids[#ids+1]=e.vehicle_id end
 	return ids
+end
+
+-- 固定 IFF または旗用 IFF の vehicle_id か。
+function isIffSenderVehicle(id)
+	for _,vid in ipairs(g_savedata.iff_vehicles or {}) do
+		if vid==id then return true end
+	end
+	for _,e in ipairs(g_savedata.iff_dynamic_vehicles or {}) do
+		if e.vehicle_id==id then return true end
+	end
+	return false
 end
 
 function isIffNorth(z)
@@ -3945,6 +3959,8 @@ function processPendingVehicleDespawns()
 			for i=#g_savedata.iff_dynamic_vehicles,1,-1 do
 				if g_savedata.iff_dynamic_vehicles[i].vehicle_id==vehicle_id then
 					table.remove(g_savedata.iff_dynamic_vehicles,i)
+					-- 想定外に消えた旗用 IFF は次の tick で置き直す。
+					g_iff_layout_dirty=true
 				end
 			end
 		end
@@ -6770,7 +6786,7 @@ function updateCarrierMissileCleanup()
 			local hx,hy,hz=matrix.position(transform)
 			for id,contact in pairs(g_ciws_contacts) do
 				if not g_carrier_missile_despawns[id] and not isAircraftCarrierVehicle(id) and not findVehicle(id)
-					and not isCarrierFlagVehicle(id,flag_groups) then
+					and not isCarrierFlagVehicle(id,flag_groups) and not isIffSenderVehicle(id) then
 					local position,found=server.getVehiclePos(id)
 					if found and position then
 						local x,y,z=matrix.position(position)
