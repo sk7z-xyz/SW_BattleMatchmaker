@@ -60,7 +60,8 @@ Claudeの費用の合計(API換算の目安): 約${jpy}円(\$${usd}、${runs}回
 fi
 
 # メンションが飛ばないよう allowed_mentions を空にする(報告者への連絡はbotがする)
-payload="$(jq -n --arg content "${message}" '{content: $content, allowed_mentions: {parse: []}}')"
+# flags: 4(SUPPRESS_EMBEDS)で、リンクのプレビュー(OGP)を出さない
+payload="$(jq -n --arg content "${message}" '{content: $content, allowed_mentions: {parse: []}, flags: 4}')"
 
 curl -fsS -X POST \
   -H "Content-Type: application/json" \

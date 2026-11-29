@@ -62,16 +62,20 @@ jobs:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           # --model: 実装の依頼(botが目印 <!-- claude-mode:implement --> を付ける)はOpus、
           #   それ以外の相談・調査はSonnetで動かす
-          # --max-turns: 1回の実行の作業量の上限(実装は40、相談は30。15では調査が終わらないことがあった)
-          # 実装のときだけ、PR を作る・PR に @codex review を書けるようにする
+          # --max-turns: 1回の実行の作業量の上限(実装は50、相談は30。15では調査が終わらないことがあった。
+          #   実装は push 前の自己レビューの分を足している)
+          # --agents: push 前に変更を見直す reviewer(Sonnet)。実装のときだけ Agent ツールで呼べるようにする
+          # 実装のときだけ、PR を作れるようにする
+          #   (Codex へのレビューの依頼は Discord の bot が開発者のアカウントで出す。Codex は claude[bot] からの依頼を受け付けない)
           #   (GitHub MCP。アクションのトークンで作るので、PR の CI も動く)
           # テストを実行させたい場合は、例: --allowedTools "Bash(npm test)" を足す
           # --append-system-prompt: 毎回の決まりごと。Discordの通知(notify-discord.sh)は
           # Claudeの返信の「実装準備: OK」の行を見て、実装するかを聞く
           claude_args: >-
             --model ${{ contains(github.event.comment.body, '<!-- claude-mode:implement -->') && 'opus' || 'sonnet' }}
-            --max-turns ${{ contains(github.event.comment.body, '<!-- claude-mode:implement -->') && '40' || '30' }}
-            ${{ contains(github.event.comment.body, '<!-- claude-mode:implement -->') && '--allowedTools mcp__github__create_pull_request,mcp__github__add_issue_comment' || '' }}
+            --max-turns ${{ contains(github.event.comment.body, '<!-- claude-mode:implement -->') && '50' || '30' }}
+            ${{ contains(github.event.comment.body, '<!-- claude-mode:implement -->') && '--allowedTools "mcp__github__create_pull_request,Agent,Task,Bash(git diff:*),Bash(git log:*),Bash(git show:*)"' || '' }}
+            --agents '{"reviewer":{"description":"push 前に今回の変更をレビューする(読むだけ)","prompt":"あなたはこのリポジトリ(Stormworks のアドオンの Lua スクリプト)のコードレビュー担当です。呼び出し元が示した今回の変更を git diff などで読み、関係する周りのコードも確かめて、バグ・nil の参照・依頼された仕様との食い違い・既存の機能やコマンドを壊していないか・README などドキュメントの更新漏れを探してください。ファイルは編集しないこと。指摘ごとに、重要度(P1 重大 / P2 直すべき / P3 軽微)・ファイル:行・何が問題か・どう直すかを書き、指摘がなければ『指摘なし』とだけ書いてください。好みやスタイルだけの指摘はしないこと。","model":"sonnet","tools":["Read","Grep","Glob","Bash"]}}'
             --append-system-prompt "このリポジトリの決まりごと:
             (1) 実装やPRの作成を頼まれていない相談への返信では、最後の行に『実装準備: OK』か『実装準備: NG』のどちらか1つだけを、その文字のまま単独の行で書くこと。
             質問が残っておらず、提案した1つの方針でそのまま実装できるときだけOK、開発者の判断や回答が必要な点が残っているときや案が複数あるときはNG。
@@ -80,7 +84,7 @@ jobs:
             (3) 実装を頼まれたとき: issue のコメントで呼ばれたなら、実装を push したあと mcp__github__create_pull_request で main 向けの PR を作り、PR の本文に『Closes #<issueの番号>』を書くこと。返信には PR のリンクを書くこと。
             PR のコメントで呼ばれたなら、その PR のブランチに push するだけで、新しい PR は作らないこと。
             (4) 実装を頼まれたとき: 変更した仕様・コマンド・設定に関係するドキュメント(README.md など)があれば、同じ PR で一緒に更新すること。更新が要らなければ、返信にその理由を一言書くこと。
-            (5) 実装を頼まれたとき: PR を作ったあと、または PR に push したあとに、mcp__github__add_issue_comment でその PR に『@codex review』とだけ書いたコメントを付けて、Codex にコードレビューを頼むこと。"
+            (5) 実装を頼まれたとき: push する前に、Agent ツールで reviewer サブエージェントに今回の変更(どのコミットまたは git diff の範囲かを伝える)をレビューさせ、妥当な指摘は直してから push すること。直したあとの再レビューは1回まで。妥当でないと判断した指摘は直さなくてよい。返信に、自己レビューの指摘と対応を短く書くこと。"
 
       - name: API換算の費用の目安を記録
         id: cost

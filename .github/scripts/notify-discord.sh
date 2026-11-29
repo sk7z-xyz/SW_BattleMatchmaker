@@ -78,7 +78,8 @@ Claudeは、このまま実装できると判断しました。
 fi
 
 # メンションが飛ばないよう allowed_mentions を空にする
-payload="$(jq -n --arg content "${message}" '{content: $content, allowed_mentions: {parse: []}}')"
+# flags: 4(SUPPRESS_EMBEDS)で、リンクのプレビュー(OGP)を出さない
+payload="$(jq -n --arg content "${message}" '{content: $content, allowed_mentions: {parse: []}, flags: 4}')"
 
 curl -fsS -X POST \
   -H "Content-Type: application/json" \
