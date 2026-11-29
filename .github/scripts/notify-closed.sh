@@ -39,15 +39,38 @@ if [[ -n "${close_commit}" ]]; then
 fi
 
 # 記録した費用を合計する。
-# Actions の実行は `run:<ID>`、手元(メインPC)の Claude Code の作業は `local:<セッション>` の目印(後者は tools/local-cost.mjs が足す)
-sum_markers() {
-  { printf '%s\n' "${body}" | grep -oE "<!-- claude-cost-usd:[0-9.]+ ?$1" || true; } \
-    | sed -E 's/.*claude-cost-usd:([0-9.]+).*/\1/' \
-    | awk '{ s += $1; n += 1 } END { if (n > 0) printf "%.4f %d", s, n }'
-}
-total_usd="$(sum_markers '')"
-actions_usd="$(sum_markers 'run:')"
-local_usd="$(sum_markers 'local:')"
+# - Actions の実行: issue の本文の `<!-- claude-cost-usd:<ドル> run:<ID> -->`
+# - 手元(メインPC)の Claude Code: 開発者(OWNER_LOGIN)のコメントの `<!-- swbm-local-cost:v1 session=<ID> usd=<ドル> -->`
+#   (tools/local-cost.mjs がセッションごとに1つのコメントに累計を書き直す。同じセッションが複数あれば最後のものを使う)
+#   公開リポジトリなので、ほかの人のコメントの目印は数えない
+sum_usd() { awk '{ s += $1; n += 1 } END { if (n > 0) printf "%.4f %d", s, n }'; }
+actions_usd="$({ printf '%s\n' "${body}" | grep -oE '<!-- claude-cost-usd:[0-9.]+ run:' || true; } \
+  | sed -E 's/.*claude-cost-usd:([0-9.]+).*/\1/' | sum_usd)"
+# 前の版のフックが issue の本文に足した `<!-- claude-cost-usd:<ドル> local:<セッションの先頭8文字> -->` も数える(移行の間だけ)。
+# 新しい版は、前の版が本文に足した分を引き継がず、移ってからの分だけをコメントに書くので、金額は両方を足す。
+# 同じセッションが両方にあっても1セッションとして数える(セッションの ID の先頭8文字でまとめる)
+# 1行に「種類 セッション ドル」を出し、新しい形は同じセッションの最後の値、前の形はそのまま足す
+local_rows="$(
+  if [[ -n "${OWNER_LOGIN:-}" ]]; then
+    gh api --paginate "repos/${REPO}/issues/${ISSUE_NUMBER}/comments?per_page=100" \
+        --jq ".[] | select((.user.login | ascii_downcase) == (\"${OWNER_LOGIN}\" | ascii_downcase)) | .body" 2>/dev/null \
+      | { grep -oE '<!-- swbm-local-cost:v1 session=[0-9A-Za-z-]+ usd=[0-9.]+' || true; } \
+      | sed -E 's/.*session=([0-9A-Za-z-]+) usd=([0-9.]+).*/new \1 \2/' || true
+  fi
+  { printf '%s\n' "${body}" | grep -oE '<!-- claude-cost-usd:[0-9.]+ local:[0-9A-Za-z-]+' || true; } \
+    | sed -E 's/.*claude-cost-usd:([0-9.]+) local:([0-9A-Za-z-]+).*/old \2 \1/'
+)"
+local_usd="$(printf '%s\n' "${local_rows}" | awk '
+  NF == 3 {
+    key = substr($2, 1, 8); seen[key] = 1
+    if ($1 == "new") last[$2] = $3; else s += $3
+  }
+  END {
+    for (k in last) s += last[k]
+    n = 0; for (k in seen) n++
+    if (n > 0) printf "%.4f %d", s, n
+  }')"
+total_usd="$(printf '%s\n%s\n' "${actions_usd%% *}" "${local_usd%% *}" | { grep -E '^[0-9.]+$' || true; } | sum_usd)"
 
 message="【対応終了】${status}(#${ISSUE_NUMBER})
 issue: ${ISSUE_URL}"
