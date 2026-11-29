@@ -957,6 +957,7 @@ local function setGameMode(is_sjac, peer_id)
 	local old_vehicle_hp = g_savedata.vehicle_hp
 	local old_adaptive_hp = g_savedata.adaptive_hp
 	local old_min_hp = g_savedata.min_hp
+	local old_hp_per_voxel = g_savedata.hp_per_voxel
 	local old_max_damage = g_savedata.max_damage
 	local old_sunk_depth = g_savedata.sunk_depth
 	local old_damage_popup_max_height = g_savedata.damage_popup_max_height
@@ -966,9 +967,10 @@ local function setGameMode(is_sjac, peer_id)
 	if gs then old_infinite_batteries = gs.infinite_batteries end
 
 	g_savedata.game_mode_sjac = is_sjac
-	g_savedata.vehicle_hp = is_sjac and 50 or 6000
+	g_savedata.vehicle_hp = is_sjac and 50 or 7000
 	g_savedata.adaptive_hp = not is_sjac
 	g_savedata.min_hp = is_sjac and 50 or 2000
+	if not is_sjac then g_savedata.hp_per_voxel = 3.5 end
 	g_savedata.max_damage = is_sjac and 1000 or 3000
 	g_savedata.sunk_depth = is_sjac and 1 or 5
 	g_savedata.game_time = is_sjac and 15 or 15
@@ -985,6 +987,9 @@ local function setGameMode(is_sjac, peer_id)
 	announce('vehicle_hp: '..tostring(old_vehicle_hp)..' -> '..tostring(g_savedata.vehicle_hp), peer_id)
 	announce('adaptive_hp: '..tostring(old_adaptive_hp)..' -> '..tostring(g_savedata.adaptive_hp), peer_id)
 	announce('min_hp: '..tostring(old_min_hp)..' -> '..tostring(g_savedata.min_hp), peer_id)
+	if not is_sjac then
+		announce('hp_per_voxel: '..tostring(old_hp_per_voxel)..' -> '..tostring(g_savedata.hp_per_voxel), peer_id)
+	end
 	announce('max_damage: '..tostring(old_max_damage)..' -> '..tostring(g_savedata.max_damage), peer_id)
 	announce('sunk_depth: '..tostring(old_sunk_depth)..' -> '..tostring(g_savedata.sunk_depth), peer_id)
 	announce('damage_popup_max_height: '..tostring(old_damage_popup_max_height)..' -> '..tostring(g_savedata.damage_popup_max_height), peer_id)
