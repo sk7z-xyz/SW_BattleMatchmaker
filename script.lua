@@ -6522,6 +6522,12 @@ function swapFlagPositions(peer_id)
 		z = red_z,
 		y = red_assignment and red_assignment.y or red_y,
 	}
+	-- 1隻目は「最初に置いた位置」を指すので、位置と一緒にチームも入れ替える。
+	if g_savedata.iff_first_team=='RED' then
+		g_savedata.iff_first_team='BLUE'
+	elseif g_savedata.iff_first_team=='BLUE' then
+		g_savedata.iff_first_team='RED'
+	end
 	updateCenterFlag()
 	sendWebMapBattleArea(true)
 
