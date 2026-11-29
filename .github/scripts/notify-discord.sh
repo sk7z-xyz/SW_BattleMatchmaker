@@ -33,10 +33,15 @@ issue: ${ISSUE_URL}
 
 if [[ -n "${COST_JPY:-}" ]]; then
   message="${message}
-API換算の目安: 約${COST_JPY}円(\$${COST_USD}、1ドル=${COST_RATE}円。Proの枠なので請求なし)"
+API換算の目安: 約${COST_JPY}円(\$${COST_USD}、1ドル=${COST_RATE}円)"
 elif [[ -n "${COST_USD:-}" ]]; then
   message="${message}
 API換算の目安: \$${COST_USD}"
+fi
+
+if [[ -n "${MODEL:-}" ]]; then
+  message="${message}
+モデル: ${MODEL} / トークン: 入力 ${TOKENS_IN}(うちキャッシュ ${TOKENS_CACHED})・出力 ${TOKENS_OUT}"
 fi
 
 # Claudeが「このまま実装できる」と判断したら、実装するかを聞く。

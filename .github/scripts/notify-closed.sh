@@ -56,7 +56,7 @@ if [[ -n "${total_usd}" ]]; then
   [[ -z "${rate}" ]] && rate="${USD_JPY_RATE:-150}"
   jpy="$(awk -v u="${usd}" -v r="${rate}" 'BEGIN { printf "%.1f", u * r }')"
   message="${message}
-Claudeの費用の合計(API換算の目安): 約${jpy}円(\$${usd}、${runs}回、1ドル=${rate}円。Proの枠なので請求なし)"
+Claudeの費用の合計(API換算の目安): 約${jpy}円(\$${usd}、${runs}回、1ドル=${rate}円)"
 fi
 
 # メンションが飛ばないよう allowed_mentions を空にする(報告者への連絡はbotがする)
