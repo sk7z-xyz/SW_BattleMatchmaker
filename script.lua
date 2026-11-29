@@ -2076,6 +2076,9 @@ function computeIffLayout()
 		local d=math.sqrt(dx*dx+dz*dz)
 		-- 40km を超えて離れているときは 1隻目だけ。
 		if d>g_iff_pair_max_distance or d<1 then return {p1} end
+		-- ひし形は両方の旗が北極にあるときだけ。それ以外は旗ごとに 1台。
+		local a1,a2=g_flag_assignments[first],g_flag_assignments[second]
+		if not (isIffNorth(a1.z) and isIffNorth(a2.z)) then return {p1,p2} end
 		-- 中点から 2隻を結ぶ線に垂直な方向へ d/2 ずらした 2点(黄)でひし形にする。
 		local mx,mz=(p1.x+p2.x)/2,(p1.z+p2.z)/2
 		local nx,nz=-dz/2,dx/2
