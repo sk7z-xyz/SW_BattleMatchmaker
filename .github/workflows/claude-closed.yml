@@ -38,4 +38,6 @@ jobs:
           ISSUE_URL: ${{ github.event.issue.html_url }}
           STATE_REASON: ${{ github.event.issue.state_reason }}
           USD_JPY_RATE: ${{ vars.USD_JPY_RATE }}
+          # 手元の作業の費用は、このユーザーのコメントのものだけを数える(公開リポジトリなので、ほかの人も書ける)
+          OWNER_LOGIN: ${{ vars.CLAUDE_ALLOWED_USER }}
         run: bash .github/scripts/notify-closed.sh
