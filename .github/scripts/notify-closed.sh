@@ -39,15 +39,28 @@ if [[ -n "${close_commit}" ]]; then
 fi
 
 # 記録した費用を合計する。
-# Actions の実行は `run:<ID>`、手元(メインPC)の Claude Code の作業は `local:<セッション>` の目印(後者は tools/local-cost.mjs が足す)
-sum_markers() {
-  { printf '%s\n' "${body}" | grep -oE "<!-- claude-cost-usd:[0-9.]+ ?$1" || true; } \
-    | sed -E 's/.*claude-cost-usd:([0-9.]+).*/\1/' \
-    | awk '{ s += $1; n += 1 } END { if (n > 0) printf "%.4f %d", s, n }'
-}
-total_usd="$(sum_markers '')"
-actions_usd="$(sum_markers 'run:')"
-local_usd="$(sum_markers 'local:')"
+# - Actions の実行: issue の本文の `<!-- claude-cost-usd:<ドル> run:<ID> -->`
+# - 手元(メインPC)の Claude Code: 開発者(OWNER_LOGIN)のコメントの `<!-- swbm-local-cost:v1 session=<ID> usd=<ドル> -->`
+#   (tools/local-cost.mjs がセッションごとに1つのコメントに累計を書き直す。同じセッションが複数あれば最後のものを使う)
+#   公開リポジトリなので、ほかの人のコメントの目印は数えない
+sum_usd() { awk '{ s += $1; n += 1 } END { if (n > 0) printf "%.4f %d", s, n }'; }
+actions_usd="$({ printf '%s\n' "${body}" | grep -oE '<!-- claude-cost-usd:[0-9.]+ run:' || true; } \
+  | sed -E 's/.*claude-cost-usd:([0-9.]+).*/\1/' | sum_usd)"
+local_usd=""
+if [[ -n "${OWNER_LOGIN:-}" ]]; then
+  local_usd="$(gh api --paginate "repos/${REPO}/issues/${ISSUE_NUMBER}/comments?per_page=100" \
+      --jq ".[] | select(.user.login == \"${OWNER_LOGIN}\") | .body" 2>/dev/null \
+    | { grep -oE '<!-- swbm-local-cost:v1 session=[0-9A-Za-z-]+ usd=[0-9.]+' || true; } \
+    | sed -E 's/.*session=([0-9A-Za-z-]+) usd=([0-9.]+).*/\1 \2/' \
+    | awk '{ last[$1] = $2 } END { for (k in last) print last[k] }' | sum_usd || true)"
+fi
+# 前の版のフックが issue の本文に足した `<!-- claude-cost-usd:<ドル> local:<セッション> -->` も数える(移行の間だけ)
+legacy_usd="$({ printf '%s\n' "${body}" | grep -oE '<!-- claude-cost-usd:[0-9.]+ local:' || true; } \
+  | sed -E 's/.*claude-cost-usd:([0-9.]+).*/\1/' | sum_usd)"
+if [[ -n "${legacy_usd}" ]]; then
+  local_usd="$(printf '%s\n%s\n' "${local_usd%% *}" "${legacy_usd%% *}" | { grep -E '^[0-9.]+$' || true; } | awk '{ s += $1 } END { printf "%.4f", s }') $(( ${local_usd##* }+0 + ${legacy_usd##* } ))"
+fi
+total_usd="$(printf '%s\n%s\n' "${actions_usd%% *}" "${local_usd%% *}" | { grep -E '^[0-9.]+$' || true; } | sum_usd)"
 
 message="【対応終了】${status}(#${ISSUE_NUMBER})
 issue: ${ISSUE_URL}"
