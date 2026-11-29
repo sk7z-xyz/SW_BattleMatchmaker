@@ -6,3 +6,6 @@ analysis/ciws-check-*/
 # Local IDE settings and agent working notes.
 .idea/
 .agents/
+
+# このPCだけの Claude Code の決まりごと
+CLAUDE.local.md
