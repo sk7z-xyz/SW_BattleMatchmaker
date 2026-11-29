@@ -1,0 +1,33 @@
+# main に、ゲームのファイル(playlist.xml・script.lua・vehicle_*)を変えたコミットが push されたときだけ、
+# Discord に通知する。リポジトリの webhook(push を全部流す)の代わり。
+# .github・README・docs だけの変更は通知しない。
+name: ゲームの変更を Discord に通知
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'playlist.xml'
+      - 'script.lua'
+      - 'vehicle_*'
+      - 'vehicle_*/**'
+
+permissions:
+  contents: read
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Discord に通知
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_PUSH_WEBHOOK_URL }}
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.event.after }}
+          REPO: ${{ github.repository }}
+          SERVER_URL: ${{ github.server_url }}
+        run: bash .github/scripts/notify-game-push.sh
