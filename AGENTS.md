@@ -39,6 +39,8 @@ PR の本文に `Closes #<番号>` があれば、手元で作った PR でも�
   - Actions の Claude の PR(`claude/issue-…`)の指摘は、bot が Claude に修正を頼む(4回まで)
 - レビューが通ったら、スレッドに「🧪 メインPCのゲームで確かめますか？」を出す
 - PR がマージされて issue が閉じたら、報告者にお礼を書き、「📦 ワークショップに公開しますか？」を聞く
+  - 閉じたときの通知に出す Claude の費用には、メインPCの Claude Code の作業の API 換算の目安も入る。
+    メインPCのフックが、PR の `Closes #<番号>` の issue の本文に `<!-- claude-cost-usd:… local:… -->` を足していく。この目印は消さない
 
 Discord につながっていない作業(issue のない PR)では、これらは動かない。公開は Discord で `!公開` と書けばいつでもできる。
 
