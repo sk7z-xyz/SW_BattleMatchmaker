@@ -53,7 +53,7 @@ actions_usd="$({ printf '%s\n' "${body}" | grep -oE '<!-- claude-cost-usd:[0-9.]
 local_rows="$(
   if [[ -n "${OWNER_LOGIN:-}" ]]; then
     gh api --paginate "repos/${REPO}/issues/${ISSUE_NUMBER}/comments?per_page=100" \
-        --jq ".[] | select(.user.login == \"${OWNER_LOGIN}\") | .body" 2>/dev/null \
+        --jq ".[] | select((.user.login | ascii_downcase) == (\"${OWNER_LOGIN}\" | ascii_downcase)) | .body" 2>/dev/null \
       | { grep -oE '<!-- swbm-local-cost:v1 session=[0-9A-Za-z-]+ usd=[0-9.]+' || true; } \
       | sed -E 's/.*session=([0-9A-Za-z-]+) usd=([0-9.]+).*/new \1 \2/' || true
   fi
