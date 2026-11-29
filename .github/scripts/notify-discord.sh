@@ -28,7 +28,12 @@ case "${RESULT:-}" in
 esac
 
 message="${status}(#${ISSUE_NUMBER})
-issue: ${ISSUE_URL}
+issue: ${ISSUE_URL}"
+if [[ -n "${PR_URL:-}" ]]; then
+  message="${message}
+PR: ${PR_URL}"
+fi
+message="${message}
 実行ログ: ${RUN_URL}"
 
 if [[ -n "${COST_JPY:-}" ]]; then
@@ -50,7 +55,7 @@ fi
 ready=""
 if [[ "${RESULT:-}" == "success" && -n "${GH_TOKEN:-}" && -n "${REPO:-}" ]]; then
   bot_login="${CLAUDE_BOT_LOGIN:-claude[bot]}"
-  last_body="$(gh api --paginate "repos/${REPO}/issues/${ISSUE_NUMBER}/comments?per_page=100" \
+  last_body="$(gh api --paginate "repos/${REPO}/issues/${COMMENTED_NUMBER:-${ISSUE_NUMBER}}/comments?per_page=100" \
       --jq ".[] | select(.user.login == \"${bot_login}\") | .body | @base64" 2>/dev/null \
     | tail -n 1 | base64 -d 2>/dev/null || true)"
   # 「実装準備: OK / NG」だけの行のうち、最後のものを使う。
