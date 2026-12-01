@@ -7,6 +7,7 @@ Actions の Claude には、ワークフローの決まりごと(`--append-syste
 ## 言葉
 
 - 開発者への返答、コミットメッセージ、PR の本文は日本語で書く。
+- バグ修正の PR タイトルとコミットメッセージには、不具合を修正したことが分かるように書く。可能な範囲で発生条件と症状も示す。例えば「車両を登録する」ではなく「チーム参加後の `?mm order` で車両が重複スポーンする不具合を修正」と書く。
 
 ## ゲームのファイル
 
@@ -44,6 +45,18 @@ PR の本文に `Closes #<番号>` があれば、手元で作った PR でも�
     (`<!-- swbm-local-cost:v1 session=… usd=… -->`)を置き、累計を書き直していく。このコメントは消さない
 
 Discord につながっていない作業(issue のない PR)では、これらは動かない。公開は Discord で `!公開` と書けばいつでもできる。
+
+### 手元の Codex 費用の登録
+
+Discord の報告から作られた issue に手元の Codex で対応した場合は、`codex-usage -ThreadId '<チャットID>' -Json` で親チャットとサブエージェントを含む API 換算の累計を確認する。
+`C:\Users\sk\WebstormProjects\swbm-report-relay` で、`tools/import-codex-usage.mjs` にチャット ID、issue 番号、累計 USD を渡し、issue の Codex 費用コメントを作成または更新する。
+
+```powershell
+node tools/import-codex-usage.mjs --session-id '<チャットID>' --issue '<番号>' --usd '<累計USD>' --dry-run
+node tools/import-codex-usage.mjs --session-id '<チャットID>' --issue '<番号>' --usd '<累計USD>'
+```
+
+登録前に `--dry-run` で対象と金額を確認する。同じチャットでは同じセッション ID を使い、費用を重複計上しない。登録後に作業を続けた場合は、必要に応じて最新の累計で更新する。この金額は API 換算の参考値であり、実際の請求額ではない。
 
 ## してはいけないこと
 
