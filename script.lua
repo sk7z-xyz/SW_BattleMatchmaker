@@ -1105,6 +1105,15 @@ g_commands={
 			end
 			local vehicle=findVehicle(player.vehicle_id)
 			if not vehicle then
+				local result=linkOwnedVehicleOnJoin(peer_id)
+				if result=='linked' then
+					vehicle=findVehicle(player.vehicle_id)
+				elseif result~='missing' then
+					announce('Cannot order: your existing vehicle is unavailable or in use.', peer_id)
+					return
+				end
+			end
+			if not vehicle then
 				requestWebMapVehicleRestoreWithAnnounce(peer_id)
 				return
 			end
@@ -3898,6 +3907,19 @@ function linkSpawnedVehicle(peer_id, vehicle_id)
 	return true
 end
 
+-- チーム参加前にスポーンした車両を、他のプレイヤーの使用を妨げずに登録する。
+function linkOwnedVehicleOnJoin(peer_id)
+	if not g_savedata.auto_link_on_spawn then return 'missing' end
+	local steam_id=getPlayerSteamId(peer_id)
+	local record=steam_id and g_spawned_vehicle_by_steam[steam_id] or nil
+	if not record or g_pending_vehicle_despawns[record.vehicle_id] then return 'missing' end
+	local data,ok=server.getVehicleData(record.vehicle_id)
+	if not ok or not data then return 'unavailable' end
+	if isVehicleGroupUsedByOtherPlayer(data.group_id, record.vehicle_id, peer_id) then return 'unavailable' end
+	if linkSpawnedVehicle(peer_id, record.vehicle_id) then return 'linked' end
+	return 'unavailable'
+end
+
 function onPlayerSit_(peer_id, vehicle_id, seat_name)
 	if not peer_id or not vehicle_id then return end
 	vehicle_id=vehicle_id//1|0
@@ -3994,7 +4016,7 @@ function onVehicleSpawn(vehicle_id, peer_id, x, y, z, cost, group_id)
 	if not g_group_parents[group_id] then
 		g_group_parents[group_id]=parent_id
 	end
-	if vehicle_id==parent_id and g_savedata.auto_link_on_spawn then
+	if vehicle_id==parent_id and g_savedata.auto_link_on_spawn and g_players[peer_id] then
 		enqueueVehicleLinkRequest(peer_id, vehicle_id)
 	end
 	g_vehicle_owners[vehicle_id] = peer_id
@@ -4040,6 +4062,9 @@ function onVehicleLoad(vehicle_id)
 	g_spectator_cache_requests[vehicle_id]=nil
 
 	if peer_id and linkSpawnedVehicle(peer_id, vehicle_id) then return end
+	if spectator_peer_id and g_players[spectator_peer_id] and g_players[spectator_peer_id].vehicle_id<0 then
+		if linkOwnedVehicleOnJoin(spectator_peer_id)=='linked' then return end
+	end
 	-- チーム未参加でスポーンした車両は、試合管理に登録せず WebMap キャッシュだけ登録する。
 	if spectator_peer_id then cacheSpectatorSpawnedVehicle(spectator_peer_id, vehicle_id) end
 end
@@ -4143,6 +4168,8 @@ function join(peer_id, team, force)
 		local vehicle=findVehicle(player.vehicle_id)
 		if vehicle and vehicle.alive and g_has_webmap then
 			bindVehicleTeamToWebMap(player.vehicle_id, team)
+		elseif player.vehicle_id<0 then
+			linkOwnedVehicleOnJoin(peer_id)
 		end
 	end
 
