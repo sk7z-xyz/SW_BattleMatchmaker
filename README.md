@@ -568,6 +568,7 @@ VIP は `peer_id` ではなく SteamID64 で識別するため、再接続後も
 
 - CENTER の戦闘エリア半径は可変です。`battle_mode=1` では RED-BLUE 間距離から初期半径を計算し、SGAC の試合中は残り時間に合わせて最終半径 300 m まで縮小します。SJAC または試合外では初期半径のまま縮小しません。
 - RED は `flag_red`、BLUE は `flag_blue`、CENTER は通常 `flag_center`、その他は `flag` コンポーネントを使用します。
+- RED / BLUE / CENTER の旗車両は固定配置です。RED / BLUE は無敵です。
 - RED / BLUE を配置するとチーム割り当て座標を更新し、`battle_mode=1` なら CENTER を再作成します。海タイルまたは地表高度 0 m 未満への配置では、チームごとの空母を旗に連動させます（詳細は「CVN-78 空母」を参照）。
 - RED-BLUE 間の水平距離が 6,000 m 以上の場合、CENTER は高度チェックを省略し、`flag_center` ではなく汎用の `flag` コンポーネントを Y=0 へ配置します。6,000 m 未満では従来どおり地表高度を測定して `flag_center` を配置します。
 - `swap_flag` は RED / BLUE の割り当てと `tp` 用座標を交換します。連動する空母の船体はその場に残ります。CENTER の中点と半径は変わりません。
