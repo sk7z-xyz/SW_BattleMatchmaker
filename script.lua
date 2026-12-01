@@ -3948,8 +3948,8 @@ end
 -- 同じ車両のプレイヤーを優先し、子車両はグループ ID で照合する。
 local function findOtherTeamVehiclePlayer(peer_id, team, vehicle_id, group_id)
 	local group_player
-	for _,other in pairs(g_players) do
-		if other.id~=peer_id and other.alive and other.team~=team and other.vehicle_id>=0 then
+	for player_key,other in pairs(g_players) do
+		if player_key~=peer_id and other.alive and other.team~=team and other.vehicle_id>=0 then
 			if other.vehicle_id==vehicle_id then return other end
 			local linked_vehicle=findVehicle(other.vehicle_id)
 			if linked_vehicle and group_id~=nil and linked_vehicle.group_id==group_id then
