@@ -360,6 +360,7 @@ function tryLinkRestoredVehicle(parent_vehicle_id)
 			vehicle.trimmed_name=trim(request.vehicle_name)
 		end
 		player.vehicle_id=parent_vehicle_id
+		if vehicle.alive then player.awaiting_vehicle=false end
 		g_vehicle_owners[parent_vehicle_id]=peer_id
 		setSpawnedVehicleOwner(request.steam_id, parent_vehicle_id, vehicle.name)
 		g_spectator_cache_requests[parent_vehicle_id]=nil
@@ -3918,6 +3919,7 @@ function linkSpawnedVehicle(peer_id, vehicle_id)
 	if not vehicle or not vehicle.alive then return false end
 
 	player.vehicle_id=vehicle_id
+	player.awaiting_vehicle=false
 	g_vehicle_owners[vehicle_id]=peer_id
 	if g_has_webmap then
 		bindVehicleTeamToWebMap(vehicle_id, player.team)
@@ -3954,6 +3956,7 @@ function onPlayerSit_(peer_id, vehicle_id, seat_name)
 	local vehicle=registerVehicle(vehicle_id, player)
 	if vehicle and vehicle.alive then
 		player.vehicle_id=vehicle_id
+		player.awaiting_vehicle=false
 		if g_has_webmap then
 			bindVehicleTeamToWebMap(vehicle_id, player.team)
 		end
@@ -4167,8 +4170,9 @@ function join(peer_id, team, force)
 	local name, is_success=server.getPlayerName(peer_id)
 	if not is_success then return end
 	local vehicle_id = -1
-	if g_players[peer_id] and g_players[peer_id].vehicle_id > 0 then
-		vehicle_id = g_players[peer_id].vehicle_id
+	local previous_player=g_players[peer_id]
+	if previous_player and previous_player.vehicle_id > 0 then
+		vehicle_id = previous_player.vehicle_id
 	end
 
 	local player={
@@ -4177,6 +4181,8 @@ function join(peer_id, team, force)
 		trimmed_name=trim(name),
 		team=team,
 		alive=true,
+		-- 車両登録に必要な操作は許可しつつ、参戦するまでは勝敗判定から外す。
+		awaiting_vehicle=g_in_game and (not previous_player or not previous_player.alive or previous_player.awaiting_vehicle),
 		ready=g_in_game,
 		vehicle_id=vehicle_id,
 		popup_name='player_status_'..(peer_id//1|0),
@@ -4191,8 +4197,9 @@ function join(peer_id, team, force)
 	else
 		-- 既に自分へ紐付いている車両がある場合だけ、チーム色を更新する。
 		local vehicle=findVehicle(player.vehicle_id)
-		if vehicle and vehicle.alive and g_has_webmap then
-			bindVehicleTeamToWebMap(player.vehicle_id, team)
+		if vehicle and vehicle.alive then
+			player.awaiting_vehicle=false
+			if g_has_webmap then bindVehicleTeamToWebMap(player.vehicle_id, team) end
 		elseif player.vehicle_id<0 then
 			linkOwnedVehicleOnJoin(peer_id)
 		end
@@ -4496,7 +4503,7 @@ function kill(peer_id)
 	local vehicle_id=player.vehicle_id
 	player.alive=false
 	player.vehicle_id=-1
-	if isVipPlayer(player) then
+	if not player.awaiting_vehicle and isVipPlayer(player) then
 		g_vip.defeated_teams[player.team]=true
 		notify('VIP Defeated', player.name..' was defeated. Team '..player.team..' loses.', 9, -1)
 	end
@@ -5178,7 +5185,7 @@ function updatePlayerStatus()
 
 		-- 接頭辞を含めて trim することで、PopupScreen の表示幅上限を超えないようにする。
 		local display_name=isVipPlayer(player) and trim('[VIP]'..player.trimmed_name) or player.trimmed_name
-		setPopup(player.popup_name, true, playerToString(display_name,player.alive,player.ready,vehicle,player.logged_out))
+		setPopup(player.popup_name, true, playerToString(display_name,player.alive,player.ready,vehicle,player.logged_out,player.awaiting_vehicle))
 	end
 	for vehicle_id,player in pairs(g_debug_vehicle_players) do
 		local vehicle=findVehicle(vehicle_id)
@@ -5210,8 +5217,9 @@ function trimWithTruncationDot(str, max_width)
 	return trim(str, math.max(max_width-dot_width, 0))..'.'
 end
 
-function playerToString(name, alive, ready, vehicle, logged_out)
+function playerToString(name, alive, ready, vehicle, logged_out, awaiting_vehicle)
 	local stat_text=not alive and 'Dead' or (logged_out and 'Logout' or (g_in_game and 'Alive' or (ready and 'Ready' or 'Wait')))
+	if stat_text=='Alive' and awaiting_vehicle then stat_text='Unspawned' end
 	local vehicle_text=vehicle and string.format('\n%s\nHP:%.0f',vehicle.trimmed_name,vehicle.hp) or ''
 	return name..'\nStat:'..stat_text..vehicle_text
 end
@@ -5263,7 +5271,7 @@ function checkFinish()
 		-- VIP が撃破されたチーム、空母が撃沈された（HP 0）チームも、生存者数 0 として敗北扱いにする。
 		local defeated_by_vip=g_vip.defeated_teams[player.team]
 		local defeated=defeated_by_vip or isAircraftCarrierDestroyed(player.team)
-		local add=player.alive and not player.logged_out and not defeated and 1 or 0
+		local add=player.alive and not player.awaiting_vehicle and not player.logged_out and not defeated and 1 or 0
 		local count=team_aliver_counts[player.team]
 		team_aliver_counts[player.team]=count and (count+add) or add
 		any=true
@@ -5358,6 +5366,10 @@ function finishGame(is_abort)
 	g_webmap_battle_area_visible=false
 	g_player_status_dirty=true
 	setPopup('game_time', false)
+
+	for _,player in pairs(g_players) do
+		player.awaiting_vehicle=false
+	end
 
 	for i,player in pairs(server.getPlayers()) do
 		local peer_id=player.id
