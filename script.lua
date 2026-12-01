@@ -1006,6 +1006,14 @@ function enableSGAC(peer_id)
 	setGameMode(false, peer_id)
 end
 
+local function canChangeFlagSetup(peer_id)
+	if g_in_game or g_in_countdown then
+		announce('Flag and battle area changes are locked during countdown and battle.', peer_id)
+		return false
+	end
+	return true
+end
+
 g_commands={
 	{
 		name='join',
@@ -1194,7 +1202,7 @@ g_commands={
 		admin=true,
 		action=function(peer_id, is_admin, is_auth)
 			clearSupplies()
-			clearFlags()
+			if canChangeFlagSetup(peer_id) then clearFlags() end
 			announce('All supplies cleared.', -1)
 		end,
 	},
@@ -1222,6 +1230,7 @@ g_commands={
 	},
 	{
 		name='flag',
+		changes_flag_setup=true,
 		admin=true,
 		action=function(peer_id, is_admin, is_auth, name, x, z, y)
 			if not name or name=='' then
@@ -1263,6 +1272,7 @@ g_commands={
 	},
 	{
 		name='delete_flag',
+		changes_flag_setup=true,
 		admin=true,
 		action=function(peer_id, is_admin, is_auth, name)
 			despawnFlag(peer_id, name:upper())
@@ -1273,6 +1283,7 @@ g_commands={
 	},
 	{
 		name='clear_flag',
+		changes_flag_setup=true,
 		admin=true,
 		action=function(peer_id, is_admin, is_auth)
 			clearFlags()
@@ -1281,6 +1292,7 @@ g_commands={
 	},
 	{
 		name='swap_flag',
+		changes_flag_setup=true,
 		desc='Swap RED and BLUE flag positions (alias sf)',
 		admin=true,
 		action=function(peer_id, is_admin, is_auth)
@@ -1406,6 +1418,7 @@ g_commands={
 				announce('Argument not enough. Except ['..setting_define.type..'].', peer_id)
 				return
 			end
+			if (setting_define.key=='battle_mode' or setting_define.key=='game_mode_sjac') and not canChangeFlagSetup(peer_id) then return end
 			local value, is_success=validateArg(setting_define, value, peer_id)
 			if not is_success then return end
 			g_savedata[setting_define.key]=value
@@ -1428,6 +1441,7 @@ g_commands={
 	},
 	{
 		name='SJAC',
+		changes_flag_setup=true,
 		desc='SJAC command placeholder',
 		admin=true,
 		action=function(peer_id, is_admin, is_auth, ...)
@@ -1436,6 +1450,7 @@ g_commands={
 	},
 	{
 		name='SGAC',
+		changes_flag_setup=true,
 		desc='SGAC command placeholder',
 		admin=true,
 		action=function(peer_id, is_admin, is_auth, ...)
@@ -1444,6 +1459,7 @@ g_commands={
 	},
 	{
 		name='battle_mode',
+		changes_flag_setup=true,
 		desc='Set battle mode: 0=default, 1=center flag',
 		admin=true,
 		action=function(peer_id, is_admin, is_auth, mode)
@@ -1626,6 +1642,7 @@ g_commands={
 	},
 	{
 		name='shuffle_airbase',
+		changes_flag_setup=true,
 		desc='Select two nearby airbases and assign them to RED and BLUE (arg: range)',
 		admin=true,
 		action=function(peer_id, is_admin, is_auth, range)
@@ -1638,6 +1655,7 @@ g_commands={
 	},
 	{
 		name='shuffle_ground_base',
+		changes_flag_setup=true,
 		desc='Select a random ground base pair and assign them to RED and BLUE (alias sg)',
 		admin=true,
 		action=function(peer_id, is_admin, is_auth)
@@ -1647,6 +1665,7 @@ g_commands={
 	-- DEBUG ONLY: Remove this command and debugGroundBases() after coordinate verification.
 	{
 		name='debug_ground_base',
+		changes_flag_setup=true,
 		desc='DEBUG: display all ground base flags and centers',
 		admin=true,
 		action=function(peer_id, is_admin, is_auth)
@@ -3549,6 +3568,8 @@ function onTick()
 			g_timer=g_timer-1
 			g_countdown_text=string.format('Start in\n%.0f', sec)
 			setPopup('countdown', true, string.format('Start in\n%.0f', sec))
+		elseif #g_pending_center_flag_spawns>0 then
+			setPopup('countdown', true, 'Waiting for flag placement...')
 		else
 			startGame()
 			local sec=g_timer//60
@@ -4128,6 +4149,8 @@ function onCustomCommand(full_message, peer_id, is_admin, is_auth, command, sub_
 		announce('Permission denied.', peer_id)
 		return
 	end
+
+	if command_define.changes_flag_setup and not canChangeFlagSetup(peer_id) then return end
 
 	local cmd_args={}
 	for i=arg_offset+1,#args do cmd_args[#cmd_args+1]=args[i] end
