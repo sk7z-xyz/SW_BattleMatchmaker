@@ -120,7 +120,7 @@
 | モード | プレイヤー向けの違い |
 | --- | --- |
 | SJAC | `?mm sjac` で適用するプリセット。車両の最大 HP は 50、ネームプレートは表示になります。 |
-| SGAC | `?mm sgac` で適用する地上戦向けプリセット。車両の最大 HP はボクセル数に応じて 2000～6000、ネームプレートは非表示になります。 |
+| SGAC | `?mm sgac` で適用する地上戦向けプリセット。車両の最大 HP はボクセル数に応じて 2000～7000、ネームプレートは非表示になります。 |
 | SGAC + CENTER | SGAC コマンドが選択する CENTER モードです。RED / BLUE 旗の配置時などに中央へ安全エリアを作成し、試合中にエリアが徐々に狭くなります。 |
 
 HP は VIP 倍率を適用する前の値です。ネームプレートの違いは SJAC / SGAC コマンドが適用する既定プリセットの差です。Admin が `nameplate_enabled` を変更した場合は、その設定が次回の試合開始時に使われます。
@@ -379,9 +379,10 @@ hp_step > 0 の場合、推定HPを hp_step 単位で切り捨て
 | --- | ---: | ---: |
 | `game_mode_sjac` | `true` | `false` |
 | `battle_mode` | 0 | 1 |
-| `vehicle_hp` | 50 | 6000 |
+| `vehicle_hp` | 50 | 7000 |
 | `adaptive_hp` | `false` | `true` |
 | `min_hp` | 50 | 2000 |
+| `hp_per_voxel` | (変更しない) | 3.5 |
 | `max_damage` | 1000 | 3000 |
 | `sunk_depth` | 1 | 5 |
 | `game_time` | 15 | 15 |
@@ -390,7 +391,7 @@ hp_step > 0 の場合、推定HPを hp_step 単位で切り捨て
 | `infinite_batteries` | `true` | `false` |
 | WebMap `ground_mode` | `false` | `true` |
 
-`vehicle_hp` は SJAC では固定の最大 HP、SGAC では Adaptive HP の上限です。SGAC の基準最大 HP はボクセル数から計算し、2000～6000 に収めます。VIP 車両には、この値へ `vip_hp_multiplier` を適用します。
+`vehicle_hp` は SJAC では固定の最大 HP、SGAC では Adaptive HP の上限です。SGAC の基準最大 HP はボクセル数から計算し、2000～7000 に収めます。VIP 車両には、この値へ `vip_hp_multiplier` を適用します。
 
 モードコマンドは `battle_mode` の値も変更しますが、CENTER 旗の更新処理は呼びません。CENTER 旗の作成・削除を反映するには、`?mm battle_mode 0|1` または `?mm set battle_mode 0|1` を実行するか、RED / BLUE 旗を再配置します。
 
