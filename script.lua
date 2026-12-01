@@ -3952,6 +3952,23 @@ function onPlayerSit_(peer_id, vehicle_id, seat_name)
 	local player=g_players[peer_id]
 	if not player or not player.alive then return end
 
+	-- 子車両への着席でも、グループに紐付いている相手チームの車両を上書きしない。
+	local seated_vehicle=findVehicle(vehicle_id)
+	if not seated_vehicle then
+		local data,ok=server.getVehicleData(vehicle_id)
+		if not ok or not data then return end
+		seated_vehicle=data
+	end
+	for _,other in pairs(g_players) do
+		if other.alive and other.team~=player.team and other.vehicle_id>=0 then
+			if other.vehicle_id==vehicle_id then return end
+			local linked_vehicle=findVehicle(other.vehicle_id)
+			if linked_vehicle and seated_vehicle.group_id~=nil and linked_vehicle.group_id==seated_vehicle.group_id then
+				return
+			end
+		end
+	end
+
 	-- 着席時は Matchmaker 側の所有車両を更新する。ただし WebMap キャッシュは登録しない。
 	local vehicle=registerVehicle(vehicle_id, player)
 	if vehicle and vehicle.alive then
