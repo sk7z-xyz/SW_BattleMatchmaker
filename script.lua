@@ -3913,6 +3913,8 @@ function linkOwnedVehicleOnJoin(peer_id)
 	local steam_id=getPlayerSteamId(peer_id)
 	local record=steam_id and g_spawned_vehicle_by_steam[steam_id] or nil
 	if not record or g_pending_vehicle_despawns[record.vehicle_id] then return 'missing' end
+	local existing=findVehicle(record.vehicle_id)
+	if existing and not existing.alive then return 'missing' end
 	local data,ok=server.getVehicleData(record.vehicle_id)
 	if not ok or not data then return 'unavailable' end
 	if isVehicleGroupUsedByOtherPlayer(data.group_id, record.vehicle_id, peer_id) then return 'unavailable' end
