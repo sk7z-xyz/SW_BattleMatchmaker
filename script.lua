@@ -3945,12 +3945,36 @@ function linkOwnedVehicleOnJoin(peer_id)
 	return 'unavailable'
 end
 
+-- 同じ車両のプレイヤーを優先し、子車両はグループ ID で照合する。
+local function findOtherTeamVehiclePlayer(peer_id, team, vehicle_id, group_id)
+	local group_player
+	for player_key,other in pairs(g_players) do
+		if player_key~=peer_id and other.alive and other.team~=team and other.vehicle_id>=0 then
+			if other.vehicle_id==vehicle_id then return other end
+			local linked_vehicle=findVehicle(other.vehicle_id)
+			if linked_vehicle and group_id~=nil and linked_vehicle.group_id==group_id then
+				group_player=other
+			end
+		end
+	end
+	return group_player
+end
+
 function onPlayerSit_(peer_id, vehicle_id, seat_name)
 	if not peer_id or not vehicle_id then return end
 	vehicle_id=vehicle_id//1|0
 	peer_id=peer_id//1|0
 	local player=g_players[peer_id]
 	if not player or not player.alive then return end
+
+	-- 子車両への着席でも、グループに紐付いている相手チームの車両を上書きしない。
+	local seated_vehicle=findVehicle(vehicle_id)
+	if not seated_vehicle then
+		local data,ok=server.getVehicleData(vehicle_id)
+		if not ok or not data then return end
+		seated_vehicle=data
+	end
+	if findOtherTeamVehiclePlayer(peer_id, player.team, vehicle_id, seated_vehicle.group_id) then return end
 
 	-- 着席時は Matchmaker 側の所有車両を更新する。ただし WebMap キャッシュは登録しない。
 	local vehicle=registerVehicle(vehicle_id, player)
@@ -3962,6 +3986,7 @@ function onPlayerSit_(peer_id, vehicle_id, seat_name)
 		end
 	end
 	g_player_status_dirty=true
+	return vehicle and vehicle.alive
 end
 
 function onCharacterSit(object_id, vehicle_id, seat_name)
@@ -4172,7 +4197,17 @@ function join(peer_id, team, force)
 	local vehicle_id = -1
 	local previous_player=g_players[peer_id]
 	if previous_player and previous_player.vehicle_id > 0 then
-		vehicle_id = previous_player.vehicle_id
+		local previous_vehicle=findVehicle(previous_player.vehicle_id)
+		local other=findOtherTeamVehiclePlayer(peer_id, team, previous_player.vehicle_id, previous_vehicle and previous_vehicle.group_id)
+		if not other then
+			vehicle_id=previous_player.vehicle_id
+		elseif previous_vehicle and previous_vehicle.player==previous_player then
+			-- チーム変更前の紐付けを引き継げない時は、同じ車両に残るプレイヤーに戻す。
+			previous_vehicle.player=other.vehicle_id==previous_vehicle.vehicle_id and other or nil
+			if previous_vehicle.alive then
+				setVehicleMaxHp(previous_vehicle, getVehicleMaxHp(previous_vehicle))
+			end
+		end
 	end
 
 	local player={
@@ -4182,7 +4217,7 @@ function join(peer_id, team, force)
 		team=team,
 		alive=true,
 		-- 車両登録に必要な操作は許可しつつ、参戦するまでは勝敗判定から外す。
-		awaiting_vehicle=g_in_game and (not previous_player or not previous_player.alive or previous_player.awaiting_vehicle),
+		awaiting_vehicle=g_in_game and (vehicle_id<0 or not previous_player or not previous_player.alive or previous_player.awaiting_vehicle),
 		ready=g_in_game,
 		vehicle_id=vehicle_id,
 		popup_name='player_status_'..(peer_id//1|0),
@@ -4192,15 +4227,17 @@ function join(peer_id, team, force)
 	-- Matchmaker 側の車両紐付けは復元するが、onPlayerSit_ は WebMap キャッシュを登録しない。
 	local character_id=server.getPlayerCharacterID(peer_id)
 	local sit_vehicle_id,is_seated=server.getCharacterVehicle(character_id)
-	if is_seated and sit_vehicle_id and sit_vehicle_id>=0 then
-		onPlayerSit_(peer_id, sit_vehicle_id, '')
-	else
-		-- 既に自分へ紐付いている車両がある場合だけ、チーム色を更新する。
+	local has_seat=is_seated and sit_vehicle_id and sit_vehicle_id>=0
+	if not (has_seat and onPlayerSit_(peer_id, sit_vehicle_id, '')) then
+		-- 着席で紐付けが変わらない場合は、引き継いだ自車を新しいチームで更新する。
 		local vehicle=findVehicle(player.vehicle_id)
 		if vehicle and vehicle.alive then
+			if not vehicle.player or vehicle.player==previous_player then
+				vehicle.player=player
+			end
 			player.awaiting_vehicle=false
 			if g_has_webmap then bindVehicleTeamToWebMap(player.vehicle_id, team) end
-		elseif player.vehicle_id<0 then
+		elseif not has_seat and player.vehicle_id<0 then
 			linkOwnedVehicleOnJoin(peer_id)
 		end
 	end
