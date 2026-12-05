@@ -5256,7 +5256,7 @@ end
 
 function playerToString(name, alive, ready, vehicle, logged_out, awaiting_vehicle)
 	local stat_text=not alive and 'Dead' or (logged_out and 'Logout' or (g_in_game and 'Alive' or (ready and 'Ready' or 'Wait')))
-	if stat_text=='Alive' and awaiting_vehicle then stat_text='Unlinked' end
+	if stat_text=='Alive' and (awaiting_vehicle or not vehicle or not vehicle.alive) then stat_text='Unlinked' end
 	local vehicle_text=vehicle and string.format('\n%s\nHP:%.0f',vehicle.trimmed_name,vehicle.hp) or ''
 	return name..'\nStat:'..stat_text..vehicle_text
 end
