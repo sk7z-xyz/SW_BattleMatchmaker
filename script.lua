@@ -664,7 +664,7 @@ g_default_savedata={
 	hp_per_voxel		=property.slider("HP Per Voxel", 0, 10, 0.1, 4),
 	hp_step				=property.slider("HP Step", 10, 1000, 10, 500),
 	max_damage			=1000,
-	carrier_hp			=60000,
+	carrier_hp			=30000,
 	ammo_supply			=property.checkbox("Ammo supply Enabled", true),
 	ammo_mg				=-1,
 	ammo_la				=-1,
@@ -2399,6 +2399,11 @@ function onCreate(is_world_create)
 	if not g_savedata.carrier_hp_x60 then
 		if g_savedata.carrier_hp==3000 then g_savedata.carrier_hp=60000 end
 		g_savedata.carrier_hp_x60=true
+	end
+	-- 旧初期値を一度だけ変更し、以後の明示的な 60000 は保持する。
+	if not g_savedata.carrier_hp_default_30000 then
+		if g_savedata.carrier_hp==60000 then g_savedata.carrier_hp=30000 end
+		g_savedata.carrier_hp_default_30000=true
 	end
 
 	-- 互換性維持: 旧キー `auto_sit_on_spawn` を新キー `auto_link_on_spawn` に移行
@@ -5397,6 +5402,7 @@ function startGame()
 end
 
 function finishGame(is_abort)
+	local was_in_game=g_in_game
 	g_in_game=false
 	g_in_countdown=false
 	g_pause=false
@@ -5427,6 +5433,11 @@ function finishGame(is_abort)
 	removeLoggedOutPlayers()
 
 	setSettingsToStandby()
+	if was_in_game then
+		for _,state in pairs(getAircraftCarrierStates()) do
+			if #state.vehicle_ids>0 then repairAircraftCarrier(state,true) end
+		end
+	end
 
 	-- clear flag assignments unless caller requested to keep them
 	if g_savedata.auto_battle then
@@ -6760,11 +6771,11 @@ function findAircraftCarrierOwner(vehicle_id)
 	end
 end
 
--- HP が減った空母だけを元に戻す（リセット中は区画が一瞬消えるため、無傷なら触れない）。
+-- 通常は HP が減った空母だけを修復する。試合終了時は全区画を修復する。
 -- リセット後の keypad を信用せず、次の tick で全基へ書き直す。
-function repairAircraftCarrier(state)
+function repairAircraftCarrier(state,force)
 	if type(server.resetVehicleState)~='function' then return end
-	if not state.hp or state.hp>=state.max_hp then return end
+	if not force and (not state.hp or state.hp>=state.max_hp) then return end
 	for _,id in ipairs(state.vehicle_ids) do
 		server.resetVehicleState(id)
 		server.setVehicleInvulnerable(id,false)
@@ -6776,7 +6787,7 @@ function repairAircraftCarrier(state)
 end
 
 function resetAircraftCarrierHp(state)
-	state.max_hp=math.max((g_savedata.carrier_hp or 60000)//1|0,1)
+	state.max_hp=math.max((g_savedata.carrier_hp or 30000)//1|0,1)
 	state.hp=state.max_hp
 	state.damage_in_frame=0
 	state.damage_carry=0
