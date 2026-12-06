@@ -1040,4 +1040,20 @@ end)
 
 assert(#self_review_failures==0,'self-review regressions failed:\n'..table.concat(self_review_failures,'\n'))
 
+-- Stormworks の Lua 環境には pcall などが無い(実機で "attempt to call a nil value (global 'pcall')")。
+-- 手元の Lua 5.3 は持っているので、テストでは通ってしまう。使ってはいけない関数を静的に検査する。
+do
+	local f=assert(io.open('script.lua','rb'))
+	local source=f:read('a')
+	f:close()
+	local forbidden={'pcall','xpcall','string%.pack','string%.unpack','utf8%.','require%s*%(','io%.','os%.execute','os%.getenv','os%.remove','os%.rename'}
+	for _,name in ipairs(forbidden) do
+		local line_no=0
+		for line in source:gmatch('[^\n]*') do
+			line_no=line_no+1
+			local code=line:gsub('%-%-.*$','')
+			assert(not code:find(name),'script.lua:'..line_no..' uses '..name..', which is not available in the Stormworks Lua sandbox')
+		end
+	end
+end
 print('dead group GC, ownership, CIWS, and cleanup checks: PASS')

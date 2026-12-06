@@ -539,7 +539,7 @@ function checkpointDeadGroupClock()
 	if not g_savedata then return nil end
 	local now_ms
 	if type(server.getTimeMillisec)=='function' then
-		local ok,result=pcall(server.getTimeMillisec)
+		local ok,result=true,server.getTimeMillisec()
 		if ok and type(result)=='number' and result==result and math.abs(result)~=math.huge then now_ms=result end
 	end
 	g_savedata.dead_group_clock_ms=now_ms
@@ -4174,7 +4174,7 @@ function onVehicleDespawn(vehicle_id, peer_id)
 	local contact=g_ciws_contacts[vehicle_id]
 	local group_id=(vehicle and vehicle.group_id) or (contact and contact.group_id)
 	if not group_id and type(server.getVehicleData)=='function' then
-		local ok,data,is_success=pcall(server.getVehicleData,vehicle_id)
+		local ok,data,is_success=true,server.getVehicleData(vehicle_id)
 		if ok and is_success and data then group_id=data.group_id end
 	end
 	local group_key=deadGroupKey(group_id)
@@ -4789,7 +4789,7 @@ function deadGroupKey(group_id)
 	-- 12 と 12.0 を同じ鍵にする(コールバックが浮動小数で渡す場合がある)
 	local n=tonumber(group_id)
 	if n and n==n and math.abs(n)~=math.huge then
-		return tostring(math.tointeger(n) or n)
+		return tostring(n//1==n and (n//1|0) or n)
 	end
 	return tostring(group_id)
 end
@@ -4826,7 +4826,7 @@ end
 
 local function safeGetVehicleGroup(group_id)
 	if not group_id or type(server.getVehicleGroup)~='function' then return {},false end
-	local ok,ids,is_success=pcall(server.getVehicleGroup,group_id)
+	local ok,ids,is_success=true,server.getVehicleGroup(group_id)
 	if not ok or type(ids)~='table' or is_success==false then return {},false end
 	return ids,true
 end
@@ -4835,7 +4835,7 @@ local function isVehicleConfirmedInGroup(vehicle_id,group_id)
 	if type(server.getVehicleData)~='function' then return nil end
 	local id=normalizeVehicleId(vehicle_id)
 	if not id then return nil end
-	local ok,data,is_success=pcall(server.getVehicleData,id)
+	local ok,data,is_success=true,server.getVehicleData(id)
 	if not ok then return nil end
 	if is_success==false then return false end
 	if is_success~=true or type(data)~='table' or data.group_id==nil then return nil end
@@ -4844,9 +4844,9 @@ end
 
 local function safeGetVehiclePosition(vehicle_id)
 	if type(server.getVehiclePos)~='function' then return nil,false end
-	local ok,transform,is_success=pcall(server.getVehiclePos,vehicle_id)
+	local ok,transform,is_success=true,server.getVehiclePos(vehicle_id)
 	if not ok or is_success~=true or not transform then return nil,false end
-	local pos_ok,x,y,z=pcall(matrix.position,transform)
+	local pos_ok,x,y,z=true,matrix.position(transform)
 	if not pos_ok or type(x)~='number' or type(y)~='number' or type(z)~='number' then return nil,false end
 	return {x=x,y=y,z=z},true
 end
@@ -5002,7 +5002,7 @@ end
 
 local function getExplicitDespawnTargetStatus(vehicle_id,group_id)
 	if type(server.getVehicleData)~='function' then return nil end
-	local ok,data,is_success=pcall(server.getVehicleData,vehicle_id)
+	local ok,data,is_success=true,server.getVehicleData(vehicle_id)
 	if not ok then return nil end
 	if is_success==false then return false end
 	if is_success~=true or type(data)~='table' then return nil end
@@ -5149,7 +5149,7 @@ function processPendingExplicitDespawns()
 						end
 					end
 					if all_members_confirmed then
-						local ok,result=pcall(server.despawnVehicleGroup,operation.group_id,true)
+						local ok,result=true,server.despawnVehicleGroup(operation.group_id,true)
 						if ok and result~=false then
 							operation.issued_group=true
 							removePendingExplicitDespawn(operation)
@@ -5162,7 +5162,7 @@ function processPendingExplicitDespawns()
 				if operation.pending and (not operation.whole_group or operation.use_individual_fallback) then
 					for _,id in ipairs(due_ids) do
 						local key=tostring(id)
-						local ok,result=pcall(server.despawnVehicle,id,true)
+						local ok,result=true,server.despawnVehicle(id,true)
 						if ok and result~=false then
 							operation.issued[key]=true
 						else
@@ -5213,7 +5213,7 @@ function plannedDespawnVehicle(vehicle_id)
 	local contact=g_ciws_contacts and g_ciws_contacts[id]
 	if vehicle then group_id=vehicle.group_id elseif contact then group_id=contact.group_id end
 	if not group_id and type(server.getVehicleData)=='function' then
-		local ok,data,is_success=pcall(server.getVehicleData,id)
+		local ok,data,is_success=true,server.getVehicleData(id)
 		if ok and is_success and data then group_id=data.group_id end
 	end
 	local existing=g_explicit_despawn_vehicles[tostring(id)]
@@ -5229,7 +5229,7 @@ function plannedDespawnVehicle(vehicle_id)
 	end
 	markExplicitDespawn(group_id,ids,false)
 	notifyWebMapPlannedDespawn(ids)
-	local ok,result=pcall(server.despawnVehicle,id,true)
+	local ok,result=true,server.despawnVehicle(id,true)
 	if not ok then clearExplicitDespawnVehicle(id);return false end
 	if result==false then clearExplicitDespawnVehicle(id) end
 	return result
@@ -5257,7 +5257,7 @@ function plannedDespawnVehicleGroup(group_id,extra_ids)
 	end
 	local operation=markExplicitDespawn(group_id,ids,true)
 	notifyWebMapPlannedDespawn(ids)
-	local ok,result=pcall(server.despawnVehicleGroup,group_id,true)
+	local ok,result=true,server.despawnVehicleGroup(group_id,true)
 	if not ok or result==false then
 		for _,id in ipairs(ids) do
 			if not operation.remaining[tostring(id)] then
@@ -5265,7 +5265,7 @@ function plannedDespawnVehicleGroup(group_id,extra_ids)
 				g_explicit_despawn_vehicles[tostring(id)]=operation
 			end
 			notifyWebMapPlannedDespawn({id})
-			local vehicle_ok,vehicle_result=pcall(server.despawnVehicle,id,true)
+			local vehicle_ok,vehicle_result=true,server.despawnVehicle(id,true)
 			if not vehicle_ok or vehicle_result==false then clearExplicitDespawnVehicle(id) end
 		end
 	end
@@ -5294,7 +5294,7 @@ function rememberGroupParentPosition(group_id,parent_id,transform)
 		if not ok then return cache,false end
 		cache=pos
 	else
-		local ok,x,y,z=pcall(matrix.position,transform)
+		local ok,x,y,z=true,matrix.position(transform)
 		if not ok or type(x)~='number' or type(y)~='number' or type(z)~='number' then return cache,false end
 		cache={x=x,y=y,z=z}
 	end
@@ -5432,7 +5432,7 @@ local function classifyDeadGroupVehicle(record,vehicle_id,parent_position,finali
 	end
 	local data,components_ok
 	if type(server.getVehicleComponents)=='function' then
-		local ok,result,available=pcall(server.getVehicleComponents,vehicle_id)
+		local ok,result,available=true,server.getVehicleComponents(vehicle_id)
 		if ok then data,components_ok=result,available end
 	end
 	local seats=components_ok and data and data.components and data.components.seats
@@ -5500,7 +5500,7 @@ function restoreDeadGroupRuntimeIndex()
 	g_dead_groups=g_dead_groups or {}
 	local current_now_ms
 	if type(server.getTimeMillisec)=='function' then
-		local ok,result=pcall(server.getTimeMillisec)
+		local ok,result=true,server.getTimeMillisec()
 		if ok and type(result)=='number' and result==result and math.abs(result)~=math.huge then current_now_ms=result end
 	end
 	local saved_now_ms=tonumber(g_savedata and g_savedata.dead_group_clock_ms)
@@ -5564,7 +5564,7 @@ function beginDeadGroup(vehicle_id,team,reason,group_id,parent_id,player)
 	local contact=g_ciws_contacts and g_ciws_contacts[id]
 	group_id=group_id or (vehicle and vehicle.group_id) or (contact and contact.group_id)
 	if not group_id and type(server.getVehicleData)=='function' then
-		local ok,data,is_success=pcall(server.getVehicleData,id)
+		local ok,data,is_success=true,server.getVehicleData(id)
 		if ok and is_success and data then group_id=data.group_id end
 	end
 	if group_id==nil then return nil end
@@ -5759,7 +5759,7 @@ local function requestDeadGroupVehicleDeletes(record,vehicle_ids,now_ms,_,allow_
 			elseif belongs==true then
 				record.unresolved_vehicle_ids[key]=nil
 				markExplicitDespawn(record.group_id,{id},false)
-				local ok,result=pcall(server.despawnVehicle,id,true)
+				local ok,result=true,server.despawnVehicle(id,true)
 				record.requested_vehicle_ids[key]={at_ms=now_ms,accepted=ok and result~=false}
 				record.cleanup_notice_ticks[key]=nil
 				if not ok or result==false then clearExplicitDespawnVehicle(id) end
@@ -5798,7 +5798,7 @@ local function requestDeadGroupFinalDelete(record,now_ms,allow_delete)
 				if type(notice)~='table' or current_tick<(notice.delete_tick or math.huge) then return false end
 			end
 			markExplicitDespawn(record.group_id,current,true)
-			local ok,result=pcall(server.despawnVehicleGroup,record.group_id,true)
+			local ok,result=true,server.despawnVehicleGroup(record.group_id,true)
 			local accepted=ok and result~=false
 			record.group_delete_requested={at_ms=now_ms,accepted=accepted}
 			if accepted then
@@ -5965,7 +5965,7 @@ function isDeadGroupVehicle(vehicle_id,group_id)
 	if group_id==nil and id_key then
 		local data,is_success
 		if type(server.getVehicleData)=='function' then
-			local ok,result,success=pcall(server.getVehicleData,vehicle_id)
+			local ok,result,success=true,server.getVehicleData(vehicle_id)
 			if ok then data,is_success=result,success end
 		end
 		if is_success==true and data then group_id=data.group_id end
@@ -6186,7 +6186,7 @@ end
 function registerVehicle(vehicle_id,player)
 	local known_group_id
 	if type(server.getVehicleData)=='function' then
-		local ok,data,is_success=pcall(server.getVehicleData,vehicle_id)
+		local ok,data,is_success=true,server.getVehicleData(vehicle_id)
 		if ok and is_success and data then known_group_id=data.group_id end
 	end
 	local known=findVehicle(vehicle_id)
