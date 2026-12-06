@@ -208,6 +208,8 @@ SGAC + CENTER では、マップの `BattleArea` 円内に留まってくださ�
 
 被弾したときにまだ動いている候補（続けて飛んでくる弾など）は、最大 300 tick 見張ります。止まったら削除し、40 m より遠くへ離れたら（外れた弾）見張りをやめます。
 
+撃破後に撃破グループの期限まで残っている発射済みミサイルも、この判定の対象です。空母に刺さって止まった場合は、撃破グループの期限とは別に削除されることがあります。
+
 #### レーダーへの反応
 
 空母は静的車両のため、そのままではレーダーに映りません。中央区画 `vehicle_15` の左右舷側 2 か所に、ピボットの先へ質量 10 万の MOD ブロック（`sk_cvn78_radar_mass_v1`）を取り付けており、これがレーダーに反応します。
@@ -236,7 +238,7 @@ RED / BLUE 旗を手動または自動配置する際、配置先のタイル名
 
 空母の 5 基の CIWS（A / B: 船尾 `13`、F: 中央 `15`、D / E: 艦首 `14`）は、スクリプトが目標を割り当てて車両の keypad へ書き込みます。スポーン時に自動で有効になり、`?mm carrier_ciws` で切り替えられます。試合状態では止まらないため、待機中も作動します（空母 HP の減少は試合中だけです）。
 
-- **味方の判定**: 連動空母は旗のチーム、手動空母はスポーン時点の実行者のチームを味方とします。味方の車両と同じグループの車両は撃ちません。手動空母をコンソールまたはチーム未所属で出現させると味方チームがなく、登録車両も目標になります。空母の区画と旗は常に対象外です。
+- **味方の判定**: 連動空母は旗のチーム、手動空母はスポーン時点の実行者のチームを味方とします。味方の車両と同じグループの車両は撃ちません。手動空母をコンソールまたはチーム未所属で出現させると味方チームがなく、登録車両も目標になります。空母の区画と旗は常に対象外です。撃破グループの車両（撃破後に維持中の発射済みミサイルを含む）は、撃破時のチームの空母にとって味方として扱い、撃ちません。試合終了後や、その記録が削除された後は対象外です。
 - **飛来物の迎撃**: 空母から 4,000 m 以内、接近速度 15 m/s 以上で、20 秒以内に最接近距離 300 m 以下を通る目標を迎撃します。空母の向きを基準に各基の自舷側へ向いた ±75°、俯角 5° までを通常の射界とします。
 - **目標の割り当て**: できるだけ多くの目標へ別々の基を割り当て、余った基で脅威の高い目標を補強します。反対舷の基は、その目標を撃てる基がすべて交戦中のときだけ、基ごとの仰角条件を満たす範囲で支援します。
 - **航空機への射撃**: 上記の目標がないときだけ行います。甲板より 8 m 以上高く、650 m 以内、速度 20〜200 m/s、弾の飛翔時間 1 秒以内、予測誤差 6 m 以内の目標が条件です。対象は他チーム（Standby を除く）の登録車両と、座席を持つ未登録の車両です。
@@ -305,8 +307,12 @@ RED / BLUE 旗を手動または自動配置する際、配置先のタイル名
 - 三人称、ネームプレート、標準マップ表示を有効化し、車両・プレイヤーダメージを無効化
 - `infinite_ammo` を有効化
 - 通常終了、時間切れ、試合中の `abort` で燃料を無限に設定（`infinite_fuel=true`）
-- `?cleanup` コマンドを発行
+- 撃破後の維持を打ち切り、撃破グループの車両を削除（`gc_vehicle` の値に関係なく行う）。撃破グループに保留中の明示削除があるときは、その削除に任せ、グループ側からは重ねて削除しません。
+- 保留中の明示削除（`?mm remove` など）は取り消さず、予定どおり実行します。実行の直前に車両の存在を確かめ、なければ何もしません。
+- `?cleanup` コマンドを 5 tick 遅れて発行
 - `auto_battle=true` かつ中止ではない場合、自動バトル準備を予約
+
+試合は、生存者のいるチームが 1 つ以下になった時点で終了します（`checkFinish`）。その時点で飛翔中のミサイルは勝敗に含めず、撃破後の維持は打ち切ります。撃破グループの車両の削除は、WebMap 連携時は 5 tick 遅れて行い（削除予定の通知を先に送るため）、WebMap が未検出なら次の tick に行います。保留中の明示削除は取り消さず、削除時刻を「既存の予定」と「終了処理の時点から 6 tick 後」のうち遅いほうにします。そのため、予定より早かった車両も終了処理の通知から 5 tick 以上後に削除されます。
 
 本スクリプトは試合開始時に `infinite_ammo` を無効化しないため、待機処理で有効になった値はそのままです。
 
@@ -348,8 +354,23 @@ hp_step > 0 の場合、推定HPを hp_step 単位で切り捨て
 - HP 減算は試合中だけです。`max_damage=0` では HP ダメージが 0 に制限されます。
 - `sunk_depth>0` の場合、車両 Y 座標が `-sunk_depth` より下になると撃破扱いです。この判定は試合外でも動作します。
 - 撃破時は威力 `0.17` の爆発を発生させ、Tooltip を `Destroyed` にします。
-- `gc_vehicle=true` の場合、撃破状態になってから 60 tick 後（通常約 1 秒）に車両グループを削除します。
-- 車両が外部要因でデスポーンした場合も登録解除され、試合中なら紐付くプレイヤーを死亡扱いにします。
+
+撃破（プレイヤーの死亡、HP ゼロ、沈没、親車両の消失）が試合中に起きると、車両グループの後処理を始めます。撃破時刻・チーム・親の位置を記録し、この記録は車両の登録解除とは独立して保持します。
+
+- `gc_vehicle=true` の場合、撃破から約 1 秒（60 tick）後に次の車両を削除します。
+  - 親車両
+  - 親から 50 m 以内（3 次元）の車両
+  - 座席のある車両（距離は問いません）
+- 親から 50 m を超える座席なしの車両（発射済みのミサイルなど）は残し、撃破から `missile_keep_sec` 秒（既定 60 秒）の期限で、グループ内の残りを削除します。期限は tick ではなく `server.getTimeMillisec` の経過時間で数えるため、`pause` 中も進みます。この時計は毎 tick 保存し、Lua の再読込時は保存時点からの残り時間を保って再基準化します（約 1 秒の判定の残り tick も同様です）。`missile_keep_sec=0` は約 1 秒で、従来どおりグループごと削除します。
+- 削除の 5 tick 前に、WebMap へ `?wm cleanup_despawn <vehicle_id>...` で予定削除を知らせます（WebMap 連携時のみ）。
+- 遠近の分類は、撃破から約 1 秒（55 tick 目）に一度だけ行います。基準は親の位置で、その時点で親がグループにいればその現在位置、いなければ撃破時に記録した位置です。分類は車両ごとに一度だけで、あとで車両が動いて親の 50 m 以内に入っても分類し直しません。遠いと分類された車両は、期限まで残します（期限の 5 tick 前に通知してから期限で削除します）。
+- 近い車両と座席のある車両は、約 1 秒後に削除します。
+- 同じグループに生存中の登録プレイヤーの車両が残っている間は、後処理を進めません。
+- 親の位置を一度も取得できなかったグループは、約 1 秒後にグループ全体を削除します（維持はしません）。位置や座席情報を取得できない車両は、判定できるまで毎 tick 確認し、期限まで判定できなければ期限で削除します。
+- 試合外で撃破された車両など撃破グループを作らない場合は、従来どおり 60 tick 後（`gc_time`）に `plannedDespawnVehicleGroup` でグループ全体を削除します。WebMap 検出中は、この削除もさらに通知から 5 tick 後になります。
+- `gc_vehicle=false` の間は撃破の記録だけを残し、自動の個別削除と期限削除を止めます。試合終了時の削除と `?mm remove` などの明示削除は、この設定に関係なく行います。
+- 注意: 別アドオンの AutoMissileCleaner は、親の消えた低速のミサイルを期限より前に削除することがあります（実機で確認中）。
+- 車両が外部要因でデスポーンした場合も登録解除され、試合中なら紐付くプレイヤーを死亡扱いにします。親車両が外部要因でデスポーンした場合は、撃破として上記の後処理を始めます。
 
 #### 車両上ポップアップ
 
@@ -446,7 +467,7 @@ IFF 5 コマンドには、現行 `script.lua` 上で Auth / Admin 条件があ�
 | `?mm ready (peer_id)` | `?mm r (peer_id)` | 試合前だけ Ready にし、死亡状態なら生存へ戻します。Admin だけが対象 `peer_id` を指定できます。SGAC では実行者の大型装備スロットが空または Torch の場合、Torch を 400 使用量で設定します。 |
 | `?mm wait (peer_id)` | なし | 試合前だけ Wait にし、死亡状態なら生存へ戻します。Ready 解除時はカウントダウンを止めます。Admin だけが対象 `peer_id` を指定できます。 |
 | `?mm order` | `?mm o` | 生存中の登録車両グループを正面 8 m・上方 2 mへ移動します。試合中は `order_enabled=false` かつ非 Pause のときだけ禁止です。車両がなければ WebMap キャッシュ復元を試みます。チーム未参加でも、自分でスポーン（または復元）した車両なら使えます（下記「チーム未参加での order / remove」）。 |
-| `?mm remove` | `?mm rm` | 自分の登録車両グループを即時デスポーンします。チーム未参加でも、自分でスポーン（または復元）した車両なら使えます。 |
+| `?mm remove` | `?mm rm` | 自分の登録車両グループを削除します。WebMap 検出中は削除予定を WebMap へ知らせてから 5 tick 以上後に削除し、未検出なら即時に削除します（「撃破車両の予定削除と発射元の保持」）。チーム未参加でも、自分でスポーン（または復元）した車両なら使えます。 |
 
 | `?mm supply` | なし | 正面 8 m・上方 1 mへ自分用補給オブジェクトを配置します。1 人 1 台で、再実行時は旧オブジェクトを置換します。試合中は Admin だけ実行可能です。 |
 | `?mm delete_supply` | なし | 自分用の補給オブジェクトを削除します。 |
@@ -677,6 +698,7 @@ IFF アンテナの電波範囲は 20km です。`?mm flag` で RED / BLUE の�
 - SJAC / SGAC 切り替え時の ground mode
 - 自分がスポーンした車両と `order` 済み車両の復元キャッシュ
 - RED / BLUE / CENTER の旗車両 ID と CENTER 半径による戦闘エリア同期
+- 撃破車両の削除予定（`?wm cleanup_despawn`）と発射元の保持秒数（`?wm missile_keep_sec`）。詳細は下の「撃破車両の予定削除と発射元の保持」
 
 WebMap 車両キャッシュは SteamID64 単位です。登録車両が Matchmaker 側に見つからない状態で `?mm order` を実行すると、同じスクリプトセッション中に登録成功したキャッシュだけを使い、正面 8 m・上方 2 mへ復元要求を送ります。Lua 再読み込み前の Bridge 側キャッシュは意図的に使用しません。復元車両は最大 600 tick、ロード完了と親車両の登録を再試行します。
 
@@ -698,6 +720,23 @@ WebMap の `finish_SJAC` / `finish_SGAC` は生存チーム判定による勝利
 
 送信は 1 tick 遅延させ、送信待ちの古い `battle_area` は最新の 1 件へ置き換えます。通常送信では同じ内容の再送を抑制し、強制再送では同じ内容でも送信します。
 
+#### 撃破車両の予定削除と発射元の保持
+
+- Matchmaker は、削除予定の車両 ID を `?wm cleanup_despawn <vehicle_id>...` で WebMap へ知らせます。1 コマンドあたり 20 件までに分けます。対象は、撃破後の車両の削除と、明示削除（`?mm remove`、観戦者の車両の削除、補給所・旗・IFF の削除など `plannedDespawnVehicle` / `plannedDespawnVehicleGroup` を通るもの）です。
+  - WebMap 検出中は、通知してから 5 tick 以上後に削除します。未検出なら通知せずに即時に削除します。
+  - 明示削除の列挙 API が一時的に失敗しても、削除は失われません。グループ単位で毎 tick 再試行し、上限は 60 回です（約 1 秒分）。上限に達したら、分かっている車両を 1 台ずつ削除します（分かっている車両がなければ諦めます）。車両ごとの存在確認にも同じ上限があります。
+  - 試合終了時は、終了処理の時点で送ります。
+  - 待ち行列は Lua の再読込をまたいで保存しません。再読込すると、保留中の明示削除は残りません。撃破グループの記録は再読込後も残ります。
+- WebMap 側は、この通知を受けた車両の消失から新しい KILL を作らず、実ダメージから確定した KILL は残す想定です（WebMap・Bridge・ブラウザ側は別リポジトリで更新します）。
+- Matchmaker は `?wm missile_keep_sec <秒>` を、WebMap の検出中に次のタイミングで送ります。送る値は、設定値と、維持中の撃破グループの保持秒数のうち大きいほうです（終了処理中のグループは含めません）。
+  - 起動時（WebMap を検出したとき）
+  - `?mm set missile_keep_sec` の変更時
+  - 撃破グループの記録が消えたとき
+  - 1800 tick（約 30 秒）ごと（WebMap の Lua だけが再読込された場合にも戻すため）
+  - 撃破グループを作っただけでは送りません。
+- WebMap は、この秒数に余裕（30 秒。最低 90 秒、最大 1230 秒）を足した期間、親が消えたあとも親の情報を保持し、維持されたミサイルの命中時に発射元を KILL へ記録する想定です。
+- WebMap・Bridge・ブラウザ側が未更新でも Matchmaker は従来どおり動きます。未更新の WebMap では、この `?wm` 通知は効果を持ちません。KILL の誤判定の抑止と発射元の保持は、サーバー・ブラウザ → Bridge → WebMap Lua → Matchmaker の全区間を更新した後に有効になります。それまでは従来の KILL 判定です。
+
 ### 変更可能な設定
 
 `?mm set [設定名] [値]` で変更します。boolean は小文字の `true` / `false` だけを受け付けます。表の既定値は新規データで使う値で、アドオンプロパティまたは保存済み `g_savedata` により異なる場合があります。
@@ -715,7 +754,8 @@ WebMap の `finish_SJAC` / `finish_SGAC` は生存チーム判定による勝利
 | `max_damage` | integer, 0以上 | 1000 | 1 tick に HP へ反映する最大ダメージ。 |
 | `carrier_hp` | integer, 1以上 | 30000 | 空母（CVN-78）の最大 HP。ダメージを 60 倍で計算するため、通知値の合計 500 で撃沈する場合は 30000。出現時・試合終了時・試合開始時にこの値へ戻る。 |
 | `sunk_depth` | integer, 0以上 | 1 | Y `< -sunk_depth` を撃破扱い。0 で無効。 |
-| `gc_vehicle` | boolean | `true` | 撃破車両グループを 60 tick 後に自動削除。 |
+| `gc_vehicle` | boolean | `true` | 撃破車両の後処理を有効化。撃破から約 1 秒後に親の近くの車両を削除し、遠方の発射済みミサイルは `missile_keep_sec` まで残す（「ダメージ・水没・撃破」節）。`false` の間は自動削除を止めるが、試合終了時と明示削除は行う。 |
+| `missile_keep_sec` | integer, 0～1200 | 60 | 撃破後に親から 50 m を超えて離れた座席なしの車両（発射済みミサイル）を残す秒数（撃破からの経過時間）。`0` は約 1 秒後にグループごと削除。引き上げは維持中のグループにも即時反映する。引き下げは維持中のグループには旧設定の期限を保ち、以後の撃破から新設定を使う。WebMap 検出中は `?wm missile_keep_sec` で、設定値と維持中グループの最大値のうち大きいほうを送る（送るタイミングは「撃破車両の予定削除と発射元の保持」）。 |
 | `auto_link_on_spawn` | boolean | `true` | 自分がスポーンした親車両をロード後に自動登録。コードには旧キー `auto_sit_on_spawn` の移行分岐がありますが、現行順序では先に新キーが既定値補完されるため、通常は旧値で上書きされません。 |
 
 #### 弾薬
@@ -763,11 +803,11 @@ WebMap の `finish_SJAC` / `finish_SGAC` は生存チーム判定による勝利
 - `join` / `leave` は試合中も実行可能です。
 - `clear_supply` は待機中に補給と旗を削除します。カウントダウン中と試合中は補給だけを削除します。
 - RED / BLUE 旗の削除・再配置は、そのチームの連動空母も削除します。手動の `?mm carrier` 空母は別に管理します。
-- `pause` は制限時間だけを止めます。ダメージ、車両 GC、UI、境界砲撃などは継続します。
+- `pause` は制限時間だけを止めます。ダメージ、車両 GC、撃破後の維持期限、UI、境界砲撃などは継続します。
 - `show_friends` という名前ですが、未参加閲覧者と残り 5 分以下の参加者には敵も表示します。
 - HP・弾薬設定の通常の `set` は登録済み車両へ遡及しません。
 - `auto_battle` は次戦を自動開始せず、チーム分け・基地割当・テレポートまでです。
-- `finishGame()` は毎回 `?cleanup`、`leave()` は `?iff_force_leave [peer_id]` をサーバーコマンドとして発行します。これらの受信側がない場合でも本スクリプトは呼び出しを行います。
+- `finishGame()` は毎回 `?cleanup` を 5 tick 遅れて発行します（撃破グループの車両の削除と、WebMap 連携時の削除予定通知も含む）。`leave()` は `?iff_force_leave [peer_id]` をサーバーコマンドとして発行します。これらの受信側がない場合でも本スクリプトは呼び出しを行います。
 
 ### アドオン連携仕様
 
@@ -809,16 +849,18 @@ README の各仕様は、主に次の [`script.lua`](./script.lua) の定義・�
 | チーム参加・Ready・死亡・ログアウト | `join`、`leave`、`ready`、`wait`、`kill`、`logoutPlayer`、`resumeLoggedOutPlayer` |
 | カウントダウン・開始・終了・勝敗 | `startCountdown`、`stopCountdown`、`startGame`、`finishGame`、`checkFinish` |
 | 車両登録・HP・ダメージ・撃破 | `registerVehicle`、`getVehicleMaxHp`、`updateVehicle`、`onVehicleDamaged`、`unregisterVehicle` |
+| 撃破後の車両グループ処理・維持 | `beginDeadGroup`、`classifyDeadGroupVehicle`、`updateDeadGroups`、`requestDeadGroupFinalDelete`、`applyMissileKeepSetting`、`cleanupDeadGroupsForFinish`、`processPendingFinishedDeadGroups`、`checkpointDeadGroupClock`、`restoreDeadGroupRuntimeIndex` |
+| 明示削除・削除予定 | `plannedDespawnVehicle`、`plannedDespawnVehicleGroup`、`queueExplicitDespawn`、`processPendingExplicitDespawns` |
 | UI・マップ・Ready 催促 | `updateTeamStatus`、`updatePlayerStatus`、`updatePlayerMapObject`、`updateReadyReminderPopups` |
 | SJAC / SGAC | `setGameMode`、`enableSJAC`、`enableSGAC`、`setSettingsToBattle`、`setSettingsToStandby` |
 | CENTER 縮小戦域 | `updateCenterFlag`、`getFlagMapRadius`、`updateCenterInfoPopups`、`updateBoundaryWarningPopups`、`updateCenterBoundaryExplosions` |
 | 航空・地上基地と旗 | `airports`、`ground_base`、`assignAirbases`、`assignGroundBase`、`spawnFlagAtAdjustedAltitude`、`spawnFlagAt`、`swapFlagPositions` |
 | 補給・弾薬 | `g_ammo_supply_buttons`、`g_item_supply_buttons`、`onButtonPress`、`spawnSupply` |
 | IFF | `g_iff_spawn_positions`、`generateIffFreqs`、`createIffSender`、`updateIffLayout`、`encodeCoords`、`buildNameTokens`、`onTick` 内 IFF 更新 |
-| WebMap | `requestWebMapVehicleCache`、`requestWebMapVehicleRestore`、`handleWebMapCacheEvent`、`bindVehicleTeamToWebMap`、`getWebMapBattleAreaPayload`、`sendWebMapBattleArea` |
+| WebMap | `requestWebMapVehicleCache`、`requestWebMapVehicleRestore`、`handleWebMapCacheEvent`、`bindVehicleTeamToWebMap`、`getWebMapBattleAreaPayload`、`sendWebMapBattleArea`、`notifyWebMapPlannedDespawn`、`sendWebMapMissileKeepSec`、`updateWebMapMissileKeepSync` |
 | 自動バトル | `scheduleAutoBattle`、`processAutoBattle` |
 | 空母・旗連動・空母 HP | `g_aircraft_carrier_parts`、`spawnAircraftCarrier`、`deleteAircraftCarrier`、`requestTeamFlagPlacement`、`spawnCarrierFlag`、`updateAircraftCarrierHp`、`addAircraftCarrierDamage`、`classifyCarrierDamage`、`isAircraftCarrierDestroyed`、`updateCarrierMissileCleanup` |
-| CIWS | `g_carrier_ciws_mounts`、`ciwsUpdateCarrierDefence`、`ciwsAssignCarrierTargets`、`ciwsCarrierEligibility`、`ciwsCarrierAircraftShot`、`updateCiwsTargetLink` |
+| CIWS | `g_carrier_ciws_mounts`、`ciwsUpdateCarrierDefence`、`ciwsAssignCarrierTargets`、`ciwsCarrierEligibility`、`ciwsCarrierAircraftShot`、`updateCiwsTargetLink`、`addDeadGroupFriendlyVehicles` |
 
 ### 空母連動のローカルテスト
 

@@ -25,6 +25,10 @@ g_player_steam_ids={} -- {[peer_id]=steamid64}
 g_webmap_cache_by_steam={} -- {[steamid64]={vehicle_name=string|nil, pending_vehicle_name=string|nil, pending_group_id=number|nil, restore_pending=boolean|nil}}
 g_webmap_restore_link_requests={} -- {[parent_vehicle_id]={steam_id=string, peer_id=number|nil, retries=number}}
 g_tick_count=0
+g_game_tick_serial=0
+g_cleanup_notice_ticks=5
+g_cleanup_notice_ttl_ticks=600
+g_explicit_despawn_retry_limit=60
 g_freq_force_timer=0
 g_ready_remind_timer=0
 -- Ready 催促用ポップアップの表示先と移動状態。
@@ -47,6 +51,13 @@ g_pending_server_commands={} -- {{cmd=string, delay=number}, ...}
 g_iff_vehicles={}
 g_iff_freq={[1]=0,[2]=0,[3]=0}
 g_group_parents={}  -- {[group_id]=parent_vehicle_id}
+g_group_members={}  -- {[group_id]={[vehicle_id]=true}}
+g_group_parent_positions={} -- {[group_id]={x=,y=,z=,tick=}}
+g_dead_groups={} -- 保存済みの撃破グループ後処理
+g_explicit_despawn_vehicles={} -- 明示削除のコールバックを撃破と誤認しないための印
+g_explicit_despawn_groups={}
+g_pending_explicit_despawns={} -- WebMap通知後の明示削除
+g_pending_vehicle_despawn_groups={}
 -- Airbase assignment state
 g_flag_assignments = { RED = nil, BLUE = nil, CENTER = nil }
 g_debug_flag_radii = {}
@@ -279,6 +290,10 @@ function orderSpectatorVehicle(peer_id)
 		requestWebMapVehicleRestoreWithAnnounce(peer_id)
 		return
 	end
+	if isDeadGroupVehicle(record.vehicle_id,data.group_id) then
+		announce('Cannot order: your vehicle group is being removed.', peer_id)
+		return
+	end
 
 	if isVehicleGroupUsedByOtherPlayer(data.group_id, record.vehicle_id, peer_id) then
 		announce('Cannot order: your vehicle is being used by another player.', peer_id)
@@ -322,11 +337,15 @@ function removeSpectatorVehicle(peer_id)
 		return
 	end
 
-	server.despawnVehicleGroup(data.group_id, true)
+	plannedDespawnVehicleGroup(data.group_id,{record.vehicle_id})
 	announce('Your vehicle group has been removed.', peer_id)
 end
 
 function tryLinkRestoredVehicle(parent_vehicle_id)
+	if isDeadGroupVehicle(parent_vehicle_id) then
+		g_webmap_restore_link_requests[parent_vehicle_id]=nil
+		return false
+	end
 	-- debug1 で明示的に割り当てた車両は、復元リンクで上書きしない。
 	if g_debug_vehicle_ids[parent_vehicle_id] then
 		g_webmap_restore_link_requests[parent_vehicle_id]=nil
@@ -493,6 +512,40 @@ function sendWebMapBattleArea(force)
 	queueServerCommand('?wm battle_area '..payload,1)
 end
 
+function sendWebMapMissileKeepSec()
+	if not g_has_webmap then return end
+	local keep_sec=clamp(tonumber(g_savedata.missile_keep_sec) or 60,0,1200)//1|0
+	for _,record in pairs(g_dead_groups or {}) do
+		if not record.finish_pending then
+			local group_keep=tonumber(record.keep_sec)
+			if group_keep==nil and type(record.deadline_ms)=='number' and type(record.dead_at_ms)=='number' then
+				group_keep=math.max(0,math.floor((record.deadline_ms-record.dead_at_ms)/1000))
+			end
+			if group_keep==nil then group_keep=60 end
+			group_keep=clamp(group_keep//1|0,0,1200)
+			keep_sec=math.max(keep_sec,group_keep)
+		end
+	end
+	server.command('?wm missile_keep_sec '..tostring(keep_sec))
+end
+
+function updateWebMapMissileKeepSync()
+	if not g_has_webmap then return end
+	local tick=g_game_tick_serial or 0
+	if tick>0 and tick%1800==0 then sendWebMapMissileKeepSec() end
+end
+
+function checkpointDeadGroupClock()
+	if not g_savedata then return nil end
+	local now_ms
+	if type(server.getTimeMillisec)=='function' then
+		local ok,result=true,server.getTimeMillisec()
+		if ok and type(result)=='number' and result==result and math.abs(result)~=math.huge then now_ms=result end
+	end
+	g_savedata.dead_group_clock_ms=now_ms
+	return now_ms
+end
+
 function markWebMapBattleAreaVisibleIfComplete()
 	if g_savedata.flag_vehicles.RED and g_savedata.flag_vehicles.BLUE then
 		g_webmap_battle_area_visible=true
@@ -635,6 +688,7 @@ add_setting('Show Friends on map','show_friends','boolean')
 add_setting('Auto standby','auto_standby','boolean')
 add_setting('Auto battle after finish','auto_battle','boolean')
 add_setting('Auto vehicle cleanup','gc_vehicle','boolean')
+add_setting('Missile keep time (sec)','missile_keep_sec','integer',0,1200)
 add_setting('Auto auth','auto_auth','boolean')
 add_setting('Sunk Depth','sunk_depth','integer',0)
 add_setting('Auto Link on Spawn','auto_link_on_spawn','boolean')
@@ -681,6 +735,7 @@ g_default_savedata={
 	auto_standby		=property.checkbox("Auto Standby after battle", true),
 	auto_battle			=property.checkbox("Auto battle after finish", false),
 	gc_vehicle			=property.checkbox("Auto vehicle cleanup", true),
+	missile_keep_sec	=property.slider("Missile keep time (sec)", 0, 1200, 1, 60),
 	supply_vehicles		={},
 	flag_vehicles		={},
 	auto_auth			=property.checkbox("Auto Auth", true),
@@ -1126,6 +1181,10 @@ g_commands={
 				requestWebMapVehicleRestoreWithAnnounce(peer_id)
 				return
 			end
+			if isDeadGroupVehicle(vehicle.vehicle_id,vehicle.group_id) then
+				announce('Cannot order: your vehicle group is being removed.', peer_id)
+				return
+			end
 
 			local order_target=getOrderTargetMatrix(peer_id)
 			if not order_target then
@@ -1155,7 +1214,7 @@ g_commands={
 				return
 			end
 
-			server.despawnVehicleGroup(vehicle.group_id, true)
+			plannedDespawnVehicleGroup(vehicle.group_id,{vehicle.vehicle_id})
 			announce('Your vehicle group has been removed.', peer_id)
 		end,
 	},
@@ -1425,6 +1484,9 @@ g_commands={
 			g_savedata[setting_define.key]=value
 			if setting_define.key=='battle_mode' then
 				updateCenterFlag()
+			elseif setting_define.key=='missile_keep_sec' then
+				applyMissileKeepSetting(value)
+				sendWebMapMissileKeepSec()
 			elseif setting_define.key=='vip_hp_multiplier' then
 				refreshVipVehicleHp()
 				g_player_status_dirty=true
@@ -1982,7 +2044,7 @@ function deleteIffSender(peer_id)
 		g_iff_vehicles={}
 		g_savedata.iff_vehicles=g_iff_vehicles
 		for vid in pairs(to_despawn) do
-			server.despawnVehicle(vid, true)
+			plannedDespawnVehicle(vid)
 		end
 		g_iff_keypad_cache={}
 		announce('IFF senders despawned.', peer_id or -1)
@@ -2023,7 +2085,7 @@ function deleteIffSenderNearest(peer_id)
 		end
 	end
 	if nearest_vid then
-		server.despawnVehicle(nearest_vid, true)
+		plannedDespawnVehicle(nearest_vid)
 		for i=#g_savedata.iff_vehicles,1,-1 do
 			if g_savedata.iff_vehicles[i]==nearest_vid then table.remove(g_savedata.iff_vehicles,i) end
 		end
@@ -2161,7 +2223,7 @@ function updateIffLayout()
 	end
 	for i=#dynamic,1,-1 do
 		if not used[i] then
-			server.despawnVehicle(dynamic[i].vehicle_id, true)
+			plannedDespawnVehicle(dynamic[i].vehicle_id)
 			table.remove(dynamic,i)
 			changed=true
 		end
@@ -2191,7 +2253,7 @@ function updateIffLayout()
 				z=vz
 			end
 			if not isIffNorth(z) then
-				server.despawnVehicle(vid, true)
+				plannedDespawnVehicle(vid)
 				table.remove(g_savedata.iff_vehicles,i)
 				removed=true
 			end
@@ -2410,6 +2472,22 @@ function onCreate(is_world_create)
 	if g_savedata.auto_sit_on_spawn~=nil and g_savedata.auto_link_on_spawn==nil then
 		g_savedata.auto_link_on_spawn = g_savedata.auto_sit_on_spawn
 	end
+	local missile_keep_sec=tonumber(g_savedata.missile_keep_sec)
+	if not missile_keep_sec or missile_keep_sec~=missile_keep_sec or math.abs(missile_keep_sec)==math.huge then
+		missile_keep_sec=60
+	end
+	g_savedata.missile_keep_sec=clamp(missile_keep_sec//1|0,0,1200)
+	g_savedata.dead_groups=g_savedata.dead_groups or {}
+	g_savedata.group_parents=g_savedata.group_parents or {}
+	g_savedata.group_parent_positions=g_savedata.group_parent_positions or {}
+	g_dead_groups=g_savedata.dead_groups
+	g_group_parents=g_savedata.group_parents
+	g_group_members={}
+	g_group_parent_positions=g_savedata.group_parent_positions
+	for vehicle_id,contact in pairs(g_ciws_contacts) do
+		if contact.group_id~=nil then rememberGroupVehicle(contact.group_id,vehicle_id) end
+	end
+	restoreDeadGroupRuntimeIndex()
 
 	g_iff_vehicles=g_savedata.iff_vehicles
 	g_savedata.iff_dynamic_vehicles=g_savedata.iff_dynamic_vehicles or {}
@@ -2449,6 +2527,7 @@ function onCreate(is_world_create)
 		announce('Webmap addon not detected. Map display on UI will not work.', 0)
 	else
 		announce('Webmap addon detected. Map display on UI is enabled.', 0)
+		sendWebMapMissileKeepSec()
 		sendWebMapBattleArea(true)
 	end
 	-- OnCreate 時に airports テーブルの x,z が未設定（0）のものを解決する
@@ -2839,7 +2918,7 @@ function ciwsDeleteSpawned(peer_id,explicit_id)
         if g_savedata.ciws_auto_hosts then g_savedata.ciws_auto_hosts[tostring(id)]=nil end
         if not exists then
             ciwsForgetSpawned(id);ciwsForgetContact(id);missing=missing+1
-        elseif server.despawnVehicle(id,true)==true then
+		elseif plannedDespawnVehicle(id)==true then
             ciwsForgetSpawned(id);ciwsForgetContact(id);removed=removed+1
         else
             -- Keep a retryable record if native deletion failed.
@@ -2947,6 +3026,7 @@ function ciwsSelectThreat(vid, config, state, hx, hh, hz, now, teams)
     for _,vehicle in ipairs(g_vehicles) do
         if host_team and vehicle.player and vehicle.player.team==host_team then friendly[vehicle.vehicle_id]=true end
     end
+    addDeadGroupFriendlyVehicles(host_team,friendly)
     local ids={}
     for id in pairs(g_ciws_contacts) do ids[id]=true end
     for _,positions in pairs(teams) do for _,pos in ipairs(positions) do ids[pos.vehicle_id]=true end end
@@ -3048,6 +3128,17 @@ function ciwsCarrierFriendIndex()
         if team then
             index.owned[team]=index.owned[team] or {}
             index.owned[team][vehicle.vehicle_id]=true
+        end
+    end
+    for _,record in pairs(g_dead_groups or {}) do
+        if not record.finish_pending then
+            for id in pairs(record.vehicle_ids or {}) do
+                local vehicle_id=tonumber(id) or id
+                local contact=g_ciws_contacts[vehicle_id]
+                if not contact or deadGroupKey(contact.group_id)==deadGroupKey(record.group_id) then
+                    index.vehicle_groups[vehicle_id]=record.group_id
+                end
+            end
         end
     end
     for id,group in pairs(index.vehicle_groups) do
@@ -3270,6 +3361,7 @@ function ciwsCarrierFriendlyVehicles(team,teams)
     for group in pairs(groups) do
         for _,id in ipairs(index.members[group] or {}) do friendly[id]=true end
     end
+    addDeadGroupFriendlyVehicles(team,friendly)
     g_ciws_friend_cache[team]={seeds=seeds,friendly=friendly}
     return friendly
 end
@@ -3540,24 +3632,33 @@ end
 
 
 
+function processQueuedServerCommands()
+	for i=#g_pending_server_commands,1,-1 do
+		local entry=g_pending_server_commands[i]
+		entry.delay=entry.delay-1
+		if entry.delay<=0 then
+			server.command(entry.cmd)
+			table.remove(g_pending_server_commands,i)
+		end
+	end
+end
+
 function onTick()
+	g_game_tick_serial=(g_game_tick_serial or 0)+1
+	checkpointDeadGroupClock()
+	updateWebMapMissileKeepSync()
 	updateCarrierMissileCleanup()
 	updateAircraftCarrierSpawnCheck()
 	updateAircraftCarrierHp()
 	processPendingVehicleDespawns()
+	processPendingExplicitDespawns()
+	processPendingFinishedDeadGroups()
 	updateWebMapRestoreLinks()
 	updatePendingCenterFlagSpawns()
 	if g_iff_layout_dirty then updateIffLayout() end
 
-	-- process queued server.command calls (deferred to allow addons to be ready)
-	for i=#g_pending_server_commands,1,-1 do
-		local entry = g_pending_server_commands[i]
-		entry.delay = entry.delay - 1
-		if entry.delay <= 0 then
-			server.command(entry.cmd)
-			table.remove(g_pending_server_commands, i)
-		end
-	end
+	-- Process delayed server commands after any planned cleanup they precede.
+	processQueuedServerCommands()
 
 	if g_ui_reset_requested then
 		g_ui_reset_requested=false
@@ -3613,6 +3714,7 @@ function onTick()
 		g_finish_dirty=false
 		checkFinish()
 	end
+	if shouldUpdateDeadGroups() then updateDeadGroups() end
 
 	if g_team_status_dirty then
 		g_team_status_dirty=false
@@ -3945,6 +4047,7 @@ function linkOwnedVehicleOnJoin(peer_id)
 	if existing and not existing.alive then return 'missing' end
 	local data,ok=server.getVehicleData(record.vehicle_id)
 	if not ok or not data then return 'unavailable' end
+	if isDeadGroupVehicle(record.vehicle_id,data.group_id) then return 'unavailable' end
 	if isVehicleGroupUsedByOtherPlayer(data.group_id, record.vehicle_id, peer_id) then return 'unavailable' end
 	if linkSpawnedVehicle(peer_id, record.vehicle_id) then return 'linked' end
 	return 'unavailable'
@@ -3979,6 +4082,7 @@ function onPlayerSit_(peer_id, vehicle_id, seat_name)
 		if not ok or not data then return end
 		seated_vehicle=data
 	end
+	if isDeadGroupVehicle(vehicle_id,seated_vehicle.group_id) then return end
 	if findOtherTeamVehiclePlayer(peer_id, player.team, vehicle_id, seated_vehicle.group_id) then return end
 
 	-- 着席時は Matchmaker 側の所有車両を更新する。ただし WebMap キャッシュは登録しない。
@@ -4011,7 +4115,7 @@ end
 
 
 function getParentID(group_id, vehicle_id)
-	return g_group_parents[group_id] or vehicle_id
+	return g_group_parents[deadGroupKey(group_id)] or g_group_parents[group_id] or vehicle_id
 end
 
 function enqueueVehicleLinkRequest(peer_id, vehicle_id)
@@ -4025,6 +4129,12 @@ function processPendingVehicleDespawns()
 	if not next(pending_vehicle_despawns) then return end
 
 	for vehicle_id in pairs(pending_vehicle_despawns) do
+		local group_id=g_pending_vehicle_despawn_groups[vehicle_id]
+		if group_id then
+			noteDeadGroupVehicleDespawn(vehicle_id,group_id)
+			local members=g_group_members[deadGroupKey(group_id)]
+			if members then members[tostring(vehicle_id)]=nil end
+		end
 		unregisterVehicle(vehicle_id)
 		for i=#g_iff_vehicles,1,-1 do
 			if g_iff_vehicles[i]==vehicle_id then
@@ -4048,16 +4158,34 @@ function processPendingVehicleDespawns()
 			end
 		end
 		g_vehicle_owners[vehicle_id]=nil
+		g_pending_vehicle_despawn_groups[vehicle_id]=nil
 		forgetSpawnedVehicle(vehicle_id)
 		g_pending_link_requests[vehicle_id]=nil
 		g_webmap_restore_link_requests[vehicle_id]=nil
 		clearDebugVehicle(vehicle_id)
+		if group_id then clearGroupParentIfEmpty(group_id) end
 	end
 	g_iff_keypad_cache={}  -- IFF台数変化時はキャッシュをクリア
 end
 
 function onVehicleDespawn(vehicle_id, peer_id)
 	vehicle_id=vehicle_id//1|0
+	local vehicle=findVehicle(vehicle_id)
+	local contact=g_ciws_contacts[vehicle_id]
+	local group_id=(vehicle and vehicle.group_id) or (contact and contact.group_id)
+	if not group_id and type(server.getVehicleData)=='function' then
+		local ok,data,is_success=true,server.getVehicleData(vehicle_id)
+		if ok and is_success and data then group_id=data.group_id end
+	end
+	local group_key=deadGroupKey(group_id)
+	local parent_id=group_key and (g_group_parents[group_key] or g_group_parents[group_id])
+	if not parent_id then parent_id=vehicle_id end
+	g_pending_vehicle_despawn_groups[vehicle_id]=group_id
+	if g_in_game and vehicle_id==parent_id and not g_explicit_despawn_vehicles[tostring(vehicle_id)]
+		and not g_explicit_despawn_groups[group_key] then
+		beginDeadGroup(vehicle_id,vehicle and vehicle.player and vehicle.player.team,'parent_despawn',group_id,parent_id,vehicle and vehicle.player)
+	end
+	if group_id then noteDeadGroupVehicleDespawn(vehicle_id,group_id) end
 	ciwsForgetSpawned(vehicle_id)
 	ciwsForgetContact(vehicle_id)
 	forgetAircraftCarrierVehicle(vehicle_id)
@@ -4066,12 +4194,20 @@ end
 
 function onVehicleSpawn(vehicle_id, peer_id, x, y, z, cost, group_id)
 	vehicle_id=vehicle_id//1|0
+	if reconcileDeadGroupReuse(group_id,vehicle_id) then
+		g_pending_link_requests[vehicle_id]=nil
+		g_vehicle_owners[vehicle_id]=nil
+		return
+	end
+	forgetVehicleFromOtherDeadGroups(vehicle_id,group_id)
 	ciwsRememberContact(vehicle_id,group_id)
 	peer_id=peer_id//1|0
 	local parent_id=getParentID(group_id, vehicle_id)
-	if not g_group_parents[group_id] then
-		g_group_parents[group_id]=parent_id
+	if not g_group_parents[deadGroupKey(group_id)] and not g_group_parents[group_id] then
+		persistGroupParent(group_id,parent_id)
 	end
+	rememberGroupVehicle(group_id,vehicle_id)
+	if vehicle_id==parent_id then rememberGroupParentPosition(group_id,parent_id) end
 	if vehicle_id==parent_id and g_savedata.auto_link_on_spawn and g_players[peer_id] then
 		enqueueVehicleLinkRequest(peer_id, vehicle_id)
 	end
@@ -4091,7 +4227,19 @@ end
 
 function onVehicleLoad(vehicle_id)
 	local ciws_data,ciws_ok=server.getVehicleData(vehicle_id)
-	if ciws_ok and ciws_data then ciwsRememberContact(vehicle_id,ciws_data.group_id) end
+	if ciws_ok and ciws_data and isDeadGroupVehicle(vehicle_id,ciws_data.group_id) then
+		g_pending_link_requests[vehicle_id]=nil
+		g_webmap_restore_link_requests[vehicle_id]=nil
+		g_spectator_cache_requests[vehicle_id]=nil
+		return
+	end
+	if ciws_ok and ciws_data then
+		forgetVehicleFromOtherDeadGroups(vehicle_id,ciws_data.group_id)
+		ciwsRememberContact(vehicle_id,ciws_data.group_id)
+		rememberGroupVehicle(ciws_data.group_id,vehicle_id)
+		local parent_id=getParentID(ciws_data.group_id,vehicle_id)
+		if vehicle_id==parent_id then rememberGroupParentPosition(ciws_data.group_id,parent_id) end
+	end
 	if isAircraftCarrierVehicle(vehicle_id) then
 		alignAircraftCarrierVehicle(vehicle_id)
 		return
@@ -4559,7 +4707,9 @@ function kill(peer_id)
 			end
 		end
 		if vehicle_id>=0 then
-			findVehicle(vehicle_id).alive=false
+			local vehicle=findVehicle(vehicle_id)
+			beginDeadGroup(vehicle_id,player.team,'player_death',vehicle and vehicle.group_id,nil,vehicle and vehicle.player or player)
+			if vehicle then vehicle.alive=false end
 		end
 	end
 
@@ -4634,6 +4784,1294 @@ function findVehicle(vehicle_id)
 	end
 end
 
+function deadGroupKey(group_id)
+	if group_id==nil then return nil end
+	-- 12 と 12.0 を同じ鍵にする(コールバックが浮動小数で渡す場合がある)
+	local n=tonumber(group_id)
+	if n and n==n and math.abs(n)~=math.huge then
+		return tostring(n//1==n and (n//1|0) or n)
+	end
+	return tostring(group_id)
+end
+
+local function vehicleIdKey(vehicle_id)
+	return vehicle_id~=nil and tostring(vehicle_id) or nil
+end
+
+local function normalizeVehicleId(vehicle_id)
+	local id=tonumber(vehicle_id)
+	if not id or id~=id or math.abs(id)==math.huge then return nil end
+	return id//1|0
+end
+
+local function ensureDeadGroupRecordMaps(record)
+	if not record then return end
+	if type(record.vehicle_ids)~='table' then record.vehicle_ids={} end
+	if type(record.near_vehicle_ids)~='table' then record.near_vehicle_ids={} end
+	if type(record.far_vehicle_ids)~='table' then record.far_vehicle_ids={} end
+	if type(record.unresolved_vehicle_ids)~='table' then record.unresolved_vehicle_ids={} end
+	if type(record.classified_vehicle_ids)~='table' then record.classified_vehicle_ids={} end
+	if type(record.requested_vehicle_ids)~='table' then record.requested_vehicle_ids={} end
+	if type(record.cleanup_notice_ticks)~='table' then record.cleanup_notice_ticks={} end
+	return record
+end
+
+local function addUniqueVehicleId(ids,seen,vehicle_id)
+	local id=normalizeVehicleId(vehicle_id)
+	if id and not seen[tostring(id)] then
+		seen[tostring(id)]=true
+		ids[#ids+1]=id
+	end
+end
+
+local function safeGetVehicleGroup(group_id)
+	if not group_id or type(server.getVehicleGroup)~='function' then return {},false end
+	local ok,ids,is_success=true,server.getVehicleGroup(group_id)
+	if not ok or type(ids)~='table' or is_success==false then return {},false end
+	return ids,true
+end
+
+local function isVehicleConfirmedInGroup(vehicle_id,group_id)
+	if type(server.getVehicleData)~='function' then return nil end
+	local id=normalizeVehicleId(vehicle_id)
+	if not id then return nil end
+	local ok,data,is_success=true,server.getVehicleData(id)
+	if not ok then return nil end
+	if is_success==false then return false end
+	if is_success~=true or type(data)~='table' or data.group_id==nil then return nil end
+	return deadGroupKey(data.group_id)==deadGroupKey(group_id)
+end
+
+local function safeGetVehiclePosition(vehicle_id)
+	if type(server.getVehiclePos)~='function' then return nil,false end
+	local ok,transform,is_success=true,server.getVehiclePos(vehicle_id)
+	if not ok or is_success~=true or not transform then return nil,false end
+	local pos_ok,x,y,z=true,matrix.position(transform)
+	if not pos_ok or type(x)~='number' or type(y)~='number' or type(z)~='number' then return nil,false end
+	return {x=x,y=y,z=z},true
+end
+
+function rememberGroupVehicle(group_id,vehicle_id)
+	local group_key=deadGroupKey(group_id)
+	local id=normalizeVehicleId(vehicle_id)
+	if not group_key or not id then return end
+	local members=g_group_members[group_key]
+	if not members then members={};g_group_members[group_key]=members end
+	members[tostring(id)]=true
+	local record=g_dead_groups[group_key]
+	if record then
+		record.vehicle_ids=record.vehicle_ids or {}
+		if not record.vehicle_ids[tostring(id)] then
+			record.vehicle_ids[tostring(id)]=true
+			ciwsInvalidateFriendlies()
+		end
+	end
+end
+
+function getGroupVehicleIdsForCleanup(group_id,extra_ids)
+	local ids,seen={},{}
+	local native_ids,native_ok=safeGetVehicleGroup(group_id)
+	if native_ok then
+		for _,id in ipairs(native_ids) do addUniqueVehicleId(ids,seen,id) end
+	end
+	local group_key=deadGroupKey(group_id)
+	if not native_ok then
+		local function addConfirmed(id)
+			if isVehicleConfirmedInGroup(id,group_id)==true then addUniqueVehicleId(ids,seen,id) end
+		end
+		for id in pairs(g_group_members[group_key] or {}) do addConfirmed(id) end
+		for id,contact in pairs(g_ciws_contacts or {}) do
+			if deadGroupKey(contact.group_id)==group_key then addConfirmed(id) end
+		end
+		for _,vehicle in ipairs(g_vehicles or {}) do
+			if deadGroupKey(vehicle.group_id)==group_key then addConfirmed(vehicle.vehicle_id) end
+		end
+		local record=g_dead_groups[group_key]
+		for id in pairs(record and record.vehicle_ids or {}) do addConfirmed(id) end
+	end
+	for _,id in ipairs(extra_ids or {}) do
+		local id_key=vehicleIdKey(normalizeVehicleId(id))
+		if native_ok and id_key and seen[id_key] then
+			-- The current group listing is authoritative for this ID.
+		elseif isVehicleConfirmedInGroup(id,group_id)==true then
+			addUniqueVehicleId(ids,seen,id)
+		end
+	end
+	table.sort(ids)
+	return ids,native_ok
+end
+
+function notifyWebMapPlannedDespawn(vehicle_ids)
+	if not g_has_webmap then return end
+	local ids,seen={},{}
+	for _,id in ipairs(vehicle_ids or {}) do addUniqueVehicleId(ids,seen,id) end
+	table.sort(ids)
+	for first=1,#ids,20 do
+		local command_ids={}
+		for i=first,math.min(first+19,#ids) do command_ids[#command_ids+1]=tostring(ids[i]) end
+		server.command('?wm cleanup_despawn '..table.concat(command_ids,' '))
+	end
+end
+
+local function markExplicitDespawn(group_id,vehicle_ids,whole_group)
+	local group_key=deadGroupKey(group_id)
+	local operation={
+		group_id=group_id,whole_group=whole_group==true,remaining={},
+		delete_ticks={},issued={},confirmation_failures={},pending=false,
+	}
+	for _,id in ipairs(vehicle_ids or {}) do
+		local key=vehicleIdKey(id)
+		if key then
+			operation.remaining[key]=true
+			g_explicit_despawn_vehicles[key]=operation
+		end
+	end
+	if group_key and operation.whole_group then
+		g_explicit_despawn_groups[group_key]=operation
+	end
+	return operation
+end
+
+local function clearExplicitDespawnVehicle(vehicle_id)
+	local key=vehicleIdKey(vehicle_id)
+	local operation=key and g_explicit_despawn_vehicles[key]
+	if not operation then return end
+	g_explicit_despawn_vehicles[key]=nil
+	operation.remaining[key]=nil
+	if not next(operation.remaining) then
+		local group_key=deadGroupKey(operation.group_id)
+		if group_key and g_explicit_despawn_groups[group_key]==operation then
+			g_explicit_despawn_groups[group_key]=nil
+		end
+	end
+end
+
+local function removePendingExplicitDespawn(operation)
+	operation.pending=false
+	for i=#g_pending_explicit_despawns,1,-1 do
+		if g_pending_explicit_despawns[i]==operation then table.remove(g_pending_explicit_despawns,i) end
+	end
+	if not next(operation.remaining or {}) then
+		local group_key=deadGroupKey(operation.group_id)
+		if group_key and g_explicit_despawn_groups[group_key]==operation then
+			g_explicit_despawn_groups[group_key]=nil
+		end
+	end
+end
+
+local function clearExplicitDespawnOperation(operation)
+	for id in pairs(operation.remaining or {}) do
+		if g_explicit_despawn_vehicles[id]==operation then clearExplicitDespawnVehicle(id) end
+	end
+	local group_key=deadGroupKey(operation.group_id)
+	if group_key and g_explicit_despawn_groups[group_key]==operation then
+		g_explicit_despawn_groups[group_key]=nil
+	end
+	removePendingExplicitDespawn(operation)
+end
+
+local function queueExplicitDespawn(operation,vehicle_ids,retry_group_enumeration)
+	local missing,seen={},{ }
+	for _,id in ipairs(vehicle_ids or {}) do
+		local normalized=normalizeVehicleId(id)
+		local key=normalized and tostring(normalized)
+		if key then
+			if not operation.remaining[key] then
+				operation.remaining[key]=true
+				g_explicit_despawn_vehicles[key]=operation
+			end
+			if not operation.delete_ticks[key] and not seen[key] then
+				seen[key]=true
+				missing[#missing+1]=normalized
+			end
+		end
+	end
+	if #missing>0 then
+		if g_has_webmap then notifyWebMapPlannedDespawn(missing) end
+		local delay=g_has_webmap and g_cleanup_notice_ticks or 0
+		local delete_tick=(g_game_tick_serial or 0)+delay
+		for _,id in ipairs(missing) do operation.delete_ticks[tostring(id)]=delete_tick end
+	end
+	if retry_group_enumeration and operation.whole_group then operation.awaiting_group_enumeration=true end
+	if not operation.pending and (next(operation.remaining) or operation.awaiting_group_enumeration) then
+		operation.pending=true
+		g_pending_explicit_despawns[#g_pending_explicit_despawns+1]=operation
+	end
+	return #missing
+end
+
+local function getExplicitDespawnTargetStatus(vehicle_id,group_id)
+	if type(server.getVehicleData)~='function' then return nil end
+	local ok,data,is_success=true,server.getVehicleData(vehicle_id)
+	if not ok then return nil end
+	if is_success==false then return false end
+	if is_success~=true or type(data)~='table' then return nil end
+	if group_id==nil then return true end
+	if data.group_id==nil then return nil end
+	return deadGroupKey(data.group_id)==deadGroupKey(group_id)
+end
+
+local function currentExplicitDespawnIds(operation)
+	local extras={}
+	for id in pairs(operation.remaining or {}) do extras[#extras+1]=tonumber(id) or id end
+	if operation.whole_group then
+		local ids,native_ok=getGroupVehicleIdsForCleanup(operation.group_id,extras)
+		if native_ok then
+			local seen={}
+			for _,id in ipairs(ids) do seen[tostring(id)]=true end
+			for _,id in ipairs(extras) do
+				local key=tostring(id)
+				if not seen[key] then
+					local status=getExplicitDespawnTargetStatus(id,operation.group_id)
+					if status==false then
+						clearExplicitDespawnVehicle(id)
+					else
+						ids[#ids+1]=id
+						seen[key]=true
+					end
+				end
+			end
+			table.sort(ids)
+		end
+		return ids,native_ok
+	end
+	table.sort(extras)
+	return extras,true
+end
+
+local function rescheduleExplicitDespawn(operation,vehicle_ids)
+	local retry_ids,seen={},{ }
+	for _,id in ipairs(vehicle_ids or {}) do addUniqueVehicleId(retry_ids,seen,id) end
+	if #retry_ids==0 then
+		removePendingExplicitDespawn(operation)
+		return
+	end
+	if g_has_webmap then notifyWebMapPlannedDespawn(retry_ids) end
+	local delay=g_has_webmap and g_cleanup_notice_ticks or 0
+	local delete_tick=(g_game_tick_serial or 0)+delay
+	for _,id in ipairs(retry_ids) do
+		local key=tostring(id)
+		operation.delete_ticks[key]=delete_tick
+		operation.issued[key]=nil
+	end
+end
+
+function processPendingExplicitDespawns()
+	local current_tick=g_game_tick_serial or 0
+	local pending=g_pending_explicit_despawns
+	for i=#pending,1,-1 do
+		local operation=pending[i]
+		if not operation.pending then
+			table.remove(pending,i)
+		else
+			local current_ids,native_ok
+			if operation.enumeration_terminal then
+				current_ids={}
+				for id in pairs(operation.remaining or {}) do
+					current_ids[#current_ids+1]=tonumber(id) or id
+				end
+				native_ok=false
+			else
+				current_ids,native_ok=currentExplicitDespawnIds(operation)
+			end
+			local enumeration_abandoned=false
+			if operation.whole_group then
+				if native_ok then
+					operation.awaiting_group_enumeration=false
+					operation.enumeration_failures=0
+				elseif not operation.enumeration_terminal then
+					operation.awaiting_group_enumeration=true
+					operation.enumeration_failures=(operation.enumeration_failures or 0)+1
+					if operation.enumeration_failures>=(g_explicit_despawn_retry_limit or 60) then
+						operation.enumeration_terminal=true
+						operation.awaiting_group_enumeration=false
+						if #current_ids>0 then
+							operation.use_individual_fallback=true
+						else
+							clearExplicitDespawnOperation(operation)
+							enumeration_abandoned=true
+						end
+					end
+				else
+					operation.awaiting_group_enumeration=false
+				end
+				if not enumeration_abandoned then
+					queueExplicitDespawn(operation,current_ids,operation.awaiting_group_enumeration)
+				end
+			end
+			if not enumeration_abandoned then
+				local due_ids,unknown_ids={},{ }
+				operation.confirmation_failures=operation.confirmation_failures or {}
+				for _,id in ipairs(current_ids) do
+					local key=tostring(id)
+					if operation.remaining[key] and g_explicit_despawn_vehicles[key]==operation and not operation.issued[key] then
+						local status=getExplicitDespawnTargetStatus(id,operation.group_id)
+						if status==true then
+							operation.confirmation_failures[key]=nil
+							if current_tick>=(operation.delete_ticks[key] or math.huge) then due_ids[#due_ids+1]=id end
+						elseif status==false then
+							operation.confirmation_failures[key]=nil
+							clearExplicitDespawnVehicle(id)
+							operation.delete_ticks[key]=nil
+						else
+							local failures=(operation.confirmation_failures[key] or 0)+1
+						operation.confirmation_failures[key]=failures
+							if failures>=(g_explicit_despawn_retry_limit or 60) then
+								operation.use_individual_fallback=true
+								clearExplicitDespawnVehicle(id)
+								operation.delete_ticks[key]=nil
+							else
+								unknown_ids[#unknown_ids+1]=id
+							end
+						end
+					end
+				end
+
+				local not_ready=false
+				if operation.whole_group then
+					for _,id in ipairs(current_ids) do
+						local key=tostring(id)
+						if operation.remaining[key] and g_explicit_despawn_vehicles[key]==operation
+							and not operation.issued[key] and current_tick<(operation.delete_ticks[key] or math.huge) then
+							not_ready=true
+							break
+						end
+					end
+				end
+
+				local failed_ids={}
+				if operation.whole_group and native_ok and not operation.use_individual_fallback and not not_ready and #unknown_ids==0 and #current_ids>0 then
+					local all_members_confirmed=true
+					for _,id in ipairs(current_ids) do
+						if not operation.issued[tostring(id)] and getExplicitDespawnTargetStatus(id,operation.group_id)~=true then
+							all_members_confirmed=false
+							break
+						end
+					end
+					if all_members_confirmed then
+						local ok,result=true,server.despawnVehicleGroup(operation.group_id,true)
+						if ok and result~=false then
+							operation.issued_group=true
+							removePendingExplicitDespawn(operation)
+						else
+							operation.use_individual_fallback=true
+						end
+					end
+				end
+
+				if operation.pending and (not operation.whole_group or operation.use_individual_fallback) then
+					for _,id in ipairs(due_ids) do
+						local key=tostring(id)
+						local ok,result=true,server.despawnVehicle(id,true)
+						if ok and result~=false then
+							operation.issued[key]=true
+						else
+							failed_ids[#failed_ids+1]=id
+						end
+					end
+				end
+				for _,id in ipairs(unknown_ids) do failed_ids[#failed_ids+1]=id end
+
+				if operation.pending then
+					local remaining_to_issue=false
+					for id in pairs(operation.remaining) do
+						local key=tostring(id)
+						if g_explicit_despawn_vehicles[key]==operation and not operation.issued[key] then
+							remaining_to_issue=true
+						end
+					end
+					if not remaining_to_issue and not operation.awaiting_group_enumeration then
+						removePendingExplicitDespawn(operation)
+					elseif #failed_ids>0 then
+						rescheduleExplicitDespawn(operation,failed_ids)
+					end
+				end
+			end
+		end
+	end
+end
+
+function cancelPendingExplicitDespawnsForFinish(vehicle_ids)
+	local covered={}
+	for _,id in ipairs(vehicle_ids or {}) do covered[tostring(normalizeVehicleId(id))]=true end
+	local pending=g_pending_explicit_despawns
+	for i=#pending,1,-1 do
+		local operation=pending[i]
+		local all_covered=true
+		for id in pairs(operation.remaining or {}) do
+			if not covered[id] then all_covered=false;break end
+		end
+		if all_covered then clearExplicitDespawnOperation(operation) end
+	end
+end
+
+function plannedDespawnVehicle(vehicle_id)
+	local id=normalizeVehicleId(vehicle_id)
+	if not id then return false end
+	local group_id
+	local vehicle=findVehicle(id)
+	local contact=g_ciws_contacts and g_ciws_contacts[id]
+	if vehicle then group_id=vehicle.group_id elseif contact then group_id=contact.group_id end
+	if not group_id and type(server.getVehicleData)=='function' then
+		local ok,data,is_success=true,server.getVehicleData(id)
+		if ok and is_success and data then group_id=data.group_id end
+	end
+	local existing=g_explicit_despawn_vehicles[tostring(id)]
+	if existing then
+		if existing.group_id==nil or group_id==nil or deadGroupKey(existing.group_id)==deadGroupKey(group_id) then return true end
+		clearExplicitDespawnVehicle(id)
+	end
+	local ids={id}
+	if g_has_webmap then
+		local operation=markExplicitDespawn(group_id,ids,false)
+		queueExplicitDespawn(operation,ids)
+		return true
+	end
+	markExplicitDespawn(group_id,ids,false)
+	notifyWebMapPlannedDespawn(ids)
+	local ok,result=true,server.despawnVehicle(id,true)
+	if not ok then clearExplicitDespawnVehicle(id);return false end
+	if result==false then clearExplicitDespawnVehicle(id) end
+	return result
+end
+
+function plannedDespawnVehicleGroup(group_id,extra_ids)
+	local ids,native_ok=getGroupVehicleIdsForCleanup(group_id,extra_ids)
+	local group_key=deadGroupKey(group_id)
+	if not group_key then return false,ids end
+	local existing=group_key and g_explicit_despawn_groups[group_key]
+	if existing then
+		if existing.pending then
+			local retry_group=not native_ok and not existing.enumeration_terminal
+			if not existing.enumeration_terminal then existing.awaiting_group_enumeration=not native_ok end
+			queueExplicitDespawn(existing,ids,retry_group)
+		end
+		return true,ids
+	end
+	if g_has_webmap then
+		if native_ok and #ids==0 then return true,ids end
+		local operation=markExplicitDespawn(group_id,ids,true)
+		operation.awaiting_group_enumeration=not native_ok
+		queueExplicitDespawn(operation,ids,not native_ok)
+		return operation.pending==true,ids
+	end
+	local operation=markExplicitDespawn(group_id,ids,true)
+	notifyWebMapPlannedDespawn(ids)
+	local ok,result=true,server.despawnVehicleGroup(group_id,true)
+	if not ok or result==false then
+		for _,id in ipairs(ids) do
+			if not operation.remaining[tostring(id)] then
+				operation.remaining[tostring(id)]=true
+				g_explicit_despawn_vehicles[tostring(id)]=operation
+			end
+			notifyWebMapPlannedDespawn({id})
+			local vehicle_ok,vehicle_result=true,server.despawnVehicle(id,true)
+			if not vehicle_ok or vehicle_result==false then clearExplicitDespawnVehicle(id) end
+		end
+	end
+	if not next(operation.remaining) then clearExplicitDespawnOperation(operation) end
+	return ok and result~=false,ids
+end
+
+function persistGroupParent(group_id,parent_id)
+	local group_key=deadGroupKey(group_id)
+	if not group_key or not parent_id then return end
+	g_group_parents[group_key]=parent_id
+	if g_savedata then
+		g_savedata.group_parents=g_savedata.group_parents or {}
+		g_savedata.group_parents[group_key]=parent_id
+	end
+end
+
+function rememberGroupParentPosition(group_id,parent_id,transform)
+	local group_key=deadGroupKey(group_id)
+	if not group_key or not parent_id then return nil end
+	local current_tick=g_game_tick_serial or 0
+	local cache=g_group_parent_positions[group_key]
+	if cache and cache.tick==current_tick then return cache,true end
+	if not transform then
+		local pos,ok=safeGetVehiclePosition(parent_id)
+		if not ok then return cache,false end
+		cache=pos
+	else
+		local ok,x,y,z=true,matrix.position(transform)
+		if not ok or type(x)~='number' or type(y)~='number' or type(z)~='number' then return cache,false end
+		cache={x=x,y=y,z=z}
+	end
+	cache.tick=current_tick
+	local sampled_at_ms=type(server.getTimeMillisec)=='function' and server.getTimeMillisec() or nil
+	if type(sampled_at_ms)~='number' then sampled_at_ms=current_tick*1000/60 end
+	cache.sampled_at_ms=sampled_at_ms
+	g_group_parent_positions[group_key]=cache
+	if g_savedata then
+		g_savedata.group_parent_positions=g_savedata.group_parent_positions or {}
+		g_savedata.group_parent_positions[group_key]={x=cache.x,y=cache.y,z=cache.z,sampled_at_ms=cache.sampled_at_ms}
+	end
+	return cache,true
+end
+
+local function getRememberedGroupParentPosition(group_id)
+	local group_key=deadGroupKey(group_id)
+	return g_group_parent_positions[group_key] or (g_savedata and g_savedata.group_parent_positions and g_savedata.group_parent_positions[group_key])
+end
+
+local function collectDeadGroupMembers(record)
+	ensureDeadGroupRecordMaps(record)
+	local ids,seen={},{}
+	local native_ids,native_ok=safeGetVehicleGroup(record.group_id)
+	if native_ok then
+		for _,id in ipairs(native_ids) do addUniqueVehicleId(ids,seen,id) end
+		local current={}
+		for _,id in ipairs(ids) do current[tostring(id)]=true end
+		local changed=false
+		for id in pairs(record.vehicle_ids or {}) do
+			if not current[tostring(id)] then
+				changed=true
+				clearExplicitDespawnVehicle(id)
+				record.near_vehicle_ids[tostring(id)]=nil
+				record.far_vehicle_ids[tostring(id)]=nil
+				record.unresolved_vehicle_ids[tostring(id)]=nil
+				record.classified_vehicle_ids[tostring(id)]=nil
+				record.requested_vehicle_ids[tostring(id)]=nil
+			end
+		end
+		if not changed then for id in pairs(current) do if not record.vehicle_ids[id] then changed=true;break end end end
+		record.vehicle_ids=current
+		g_group_members[deadGroupKey(record.group_id)]=current
+		if changed then ciwsInvalidateFriendlies() end
+		return ids,native_ok
+	end
+	local candidates,candidate_seen={},{}
+	local function addCandidate(id)
+		local vehicle_id=normalizeVehicleId(id)
+		if vehicle_id and not candidate_seen[tostring(vehicle_id)] then
+			candidate_seen[tostring(vehicle_id)]=true
+			candidates[#candidates+1]=vehicle_id
+		end
+	end
+	for id in pairs(g_group_members[deadGroupKey(record.group_id)] or {}) do addCandidate(id) end
+	for id,contact in pairs(g_ciws_contacts or {}) do
+		if deadGroupKey(contact.group_id)==deadGroupKey(record.group_id) then addCandidate(id) end
+	end
+	for _,vehicle in ipairs(g_vehicles or {}) do
+		if deadGroupKey(vehicle.group_id)==deadGroupKey(record.group_id) then addCandidate(vehicle.vehicle_id) end
+	end
+	for id in pairs(record.vehicle_ids or {}) do addCandidate(id) end
+	addCandidate(record.parent_id)
+	local group_key=deadGroupKey(record.group_id)
+	for _,id in ipairs(candidates) do
+		local key=tostring(id)
+		local belongs=isVehicleConfirmedInGroup(id,record.group_id)
+		if belongs==true then
+			addUniqueVehicleId(ids,seen,id)
+			record.vehicle_ids[key]=true
+			record.unresolved_vehicle_ids[key]=nil
+			rememberGroupVehicle(record.group_id,id)
+		elseif belongs==nil then
+			record.vehicle_ids[key]=true
+			record.unresolved_vehicle_ids[key]=true
+		else
+			record.vehicle_ids[key]=nil
+			record.near_vehicle_ids[key]=nil
+			record.far_vehicle_ids[key]=nil
+			record.unresolved_vehicle_ids[key]=nil
+					record.classified_vehicle_ids[key]=nil
+			record.requested_vehicle_ids[key]=nil
+			local members=g_group_members[group_key]
+			if members then members[key]=nil end
+			ciwsInvalidateFriendlies()
+		end
+	end
+	return ids,native_ok
+end
+
+local function groupTeamForDeath(group_id,vehicle_id,player)
+	if player and player.team then return player.team end
+	local vehicle=findVehicle(vehicle_id)
+	if vehicle and vehicle.player and vehicle.player.team then return vehicle.player.team end
+	for _,candidate in ipairs(g_vehicles or {}) do
+		if candidate.group_id==group_id and candidate.player and candidate.player.team then
+			return candidate.player.team
+		end
+	end
+	for _,candidate in pairs(g_players or {}) do
+		if candidate.vehicle_id==vehicle_id and candidate.team then return candidate.team end
+	end
+	return nil
+end
+
+local function classifyDeadGroupVehicle(record,vehicle_id,parent_position,finalize)
+	ensureDeadGroupRecordMaps(record)
+	local key=tostring(vehicle_id)
+	if record.classified_vehicle_ids[key] then
+		record.unresolved_vehicle_ids[key]=nil
+		return record.near_vehicle_ids[key] and true or false
+	end
+	if not finalize and record.near_vehicle_ids[key] then
+		record.unresolved_vehicle_ids[key]=nil
+		return true
+	end
+	if not finalize and record.far_vehicle_ids[key] then
+		record.unresolved_vehicle_ids[key]=nil
+		return false
+	end
+	local function setClassification(near)
+		if near then
+			record.near_vehicle_ids[key]=true
+			record.far_vehicle_ids[key]=nil
+		else
+			record.near_vehicle_ids[key]=nil
+			record.far_vehicle_ids[key]=true
+		end
+		record.unresolved_vehicle_ids[key]=nil
+		if finalize then record.classified_vehicle_ids[key]=true end
+		return near
+	end
+	if vehicle_id==record.parent_id or findVehicle(vehicle_id) then
+		return setClassification(true)
+	end
+	local data,components_ok
+	if type(server.getVehicleComponents)=='function' then
+		local ok,result,available=true,server.getVehicleComponents(vehicle_id)
+		if ok then data,components_ok=result,available end
+	end
+	local seats=components_ok and data and data.components and data.components.seats
+	local seats_known=type(seats)=='table'
+	local has_seat=seats_known and next(seats)~=nil
+	local position,position_ok=safeGetVehiclePosition(vehicle_id)
+	local parent=parent_position or record.parent_position
+	if not parent then parent=getRememberedGroupParentPosition(record.group_id) end
+	if has_seat then
+		return setClassification(true)
+	end
+	if position_ok and parent and seats_known then
+		local dx,dy,dz=position.x-parent.x,position.y-parent.y,position.z-parent.z
+		return setClassification(dx*dx+dy*dy+dz*dz<=50*50)
+	end
+	if finalize then
+		record.near_vehicle_ids[key]=nil
+		record.far_vehicle_ids[key]=nil
+	end
+	record.unresolved_vehicle_ids[key]=true
+	return nil
+end
+
+local function rebaseSavedTimestamp(timestamp_ms,saved_now_ms,current_now_ms)
+	if type(timestamp_ms)~='number' then return timestamp_ms end
+	local elapsed=math.max(saved_now_ms-timestamp_ms,0)
+	return current_now_ms-elapsed
+end
+
+local function rebaseDeadGroupTimes(record,saved_now_ms,current_now_ms)
+	if type(record.dead_at_ms)=='number' and type(record.deadline_ms)=='number' then
+		local duration=math.max(record.deadline_ms-record.dead_at_ms,0)
+		local remaining=clamp(record.deadline_ms-saved_now_ms,0,duration)
+		record.dead_at_ms=rebaseSavedTimestamp(record.dead_at_ms,saved_now_ms,current_now_ms)
+		record.deadline_ms=current_now_ms+remaining
+	else
+		if type(record.dead_at_ms)=='number' then
+			record.dead_at_ms=rebaseSavedTimestamp(record.dead_at_ms,saved_now_ms,current_now_ms)
+		end
+		if type(record.deadline_ms)=='number' then
+			local keep_sec=clamp(tonumber(record.keep_sec) or 60,0,1200)
+			local remaining=clamp(record.deadline_ms-saved_now_ms,0,math.max(keep_sec,1)*1000)
+			record.deadline_ms=current_now_ms+remaining
+		end
+	end
+	for _,field in ipairs({'parent_position_at_ms','near_due_ms'}) do
+		if type(record[field])=='number' then
+			record[field]=rebaseSavedTimestamp(record[field],saved_now_ms,current_now_ms)
+		end
+	end
+	if type(record.parent_position)=='table' and type(record.parent_position.sampled_at_ms)=='number' then
+		record.parent_position.sampled_at_ms=rebaseSavedTimestamp(record.parent_position.sampled_at_ms,saved_now_ms,current_now_ms)
+	end
+	for _,request in pairs(record.requested_vehicle_ids or {}) do
+		if type(request)=='table' and type(request.at_ms)=='number' then
+			request.at_ms=rebaseSavedTimestamp(request.at_ms,saved_now_ms,current_now_ms)
+		end
+	end
+	if type(record.group_delete_requested)=='table' and type(record.group_delete_requested.at_ms)=='number' then
+		record.group_delete_requested.at_ms=rebaseSavedTimestamp(record.group_delete_requested.at_ms,saved_now_ms,current_now_ms)
+	end
+end
+
+function restoreDeadGroupRuntimeIndex()
+	g_dead_groups=g_dead_groups or {}
+	local current_now_ms
+	if type(server.getTimeMillisec)=='function' then
+		local ok,result=true,server.getTimeMillisec()
+		if ok and type(result)=='number' and result==result and math.abs(result)~=math.huge then current_now_ms=result end
+	end
+	local saved_now_ms=tonumber(g_savedata and g_savedata.dead_group_clock_ms)
+	if current_now_ms and saved_now_ms then
+		for _,record in pairs(g_dead_groups) do rebaseDeadGroupTimes(record,saved_now_ms,current_now_ms) end
+		for _,position in pairs(g_savedata.group_parent_positions or {}) do
+			if type(position)=='table' and type(position.sampled_at_ms)=='number' then
+				position.sampled_at_ms=rebaseSavedTimestamp(position.sampled_at_ms,saved_now_ms,current_now_ms)
+			end
+		end
+	end
+	if g_savedata then g_savedata.dead_group_clock_ms=current_now_ms end
+	for group_key,record in pairs(g_dead_groups) do
+		record.group_id=record.group_id or tonumber(group_key) or group_key
+		ensureDeadGroupRecordMaps(record)
+		-- The game tick counter restarts on script reload. Resend outstanding
+		-- notices before using a fresh five-tick window.
+		record.cleanup_notice_ticks={}
+		local remaining=tonumber(record.near_remaining_ticks)
+		if not remaining then
+			local old_start=tonumber(record.start_tick) or 0
+			local old_due=tonumber(record.near_due_tick) or old_start+60
+			remaining=math.max(old_due-old_start,0)
+		end
+		record.near_remaining_ticks=clamp(remaining//1|0,0,60)
+		record.start_tick=g_game_tick_serial or 0
+		record.near_due_tick=(g_game_tick_serial or 0)+record.near_remaining_ticks
+		if record.parent_id then persistGroupParent(record.group_id,record.parent_id) end
+		for id in pairs(record.vehicle_ids) do rememberGroupVehicle(record.group_id,id) end
+	end
+	ciwsInvalidateFriendlies()
+end
+
+function applyMissileKeepSetting(value)
+	local keep_sec=tonumber(value)
+	if not keep_sec or keep_sec~=keep_sec or math.abs(keep_sec)==math.huge then keep_sec=60 end
+	keep_sec=clamp(keep_sec//1|0,0,1200)
+	g_savedata.missile_keep_sec=keep_sec
+	for _,record in pairs(g_dead_groups or {}) do
+		ensureDeadGroupRecordMaps(record)
+		local previous=tonumber(record.keep_sec)
+		if previous==nil and type(record.deadline_ms)=='number' and type(record.dead_at_ms)=='number' then
+			previous=math.max(0,math.floor((record.deadline_ms-record.dead_at_ms)/1000))
+		end
+		if previous==nil then previous=60 end
+		if keep_sec>previous and type(record.dead_at_ms)=='number' then
+			record.keep_sec=keep_sec
+			record.deadline_ms=record.dead_at_ms+math.max(keep_sec,1)*1000
+		elseif record.keep_sec==nil then
+			record.keep_sec=previous
+		end
+	end
+	return keep_sec
+end
+
+function beginDeadGroup(vehicle_id,team,reason,group_id,parent_id,player)
+	if not g_in_game or not vehicle_id then return nil end
+	local id=normalizeVehicleId(vehicle_id)
+	if not id or g_explicit_despawn_vehicles[tostring(id)] then return nil end
+	local vehicle=findVehicle(id)
+	local contact=g_ciws_contacts and g_ciws_contacts[id]
+	group_id=group_id or (vehicle and vehicle.group_id) or (contact and contact.group_id)
+	if not group_id and type(server.getVehicleData)=='function' then
+		local ok,data,is_success=true,server.getVehicleData(id)
+		if ok and is_success and data then group_id=data.group_id end
+	end
+	if group_id==nil then return nil end
+	local group_key=deadGroupKey(group_id)
+	if g_explicit_despawn_groups[group_key] then return nil end
+	parent_id=parent_id or g_group_parents[group_key] or g_group_parents[group_id] or id
+	if not g_group_parents[group_key] and not g_group_parents[group_id] then persistGroupParent(group_id,parent_id) end
+	local record=g_dead_groups[group_key]
+	if not record then
+		local dead_at_ms=type(server.getTimeMillisec)=='function' and server.getTimeMillisec() or nil
+		if type(dead_at_ms)~='number' then dead_at_ms=(g_game_tick_serial or 0)*1000/60 end
+		local keep_sec=clamp(tonumber(g_savedata.missile_keep_sec) or 60,0,1200)//1|0
+		record={
+			group_id=group_id,
+			parent_id=parent_id,
+			team=team or groupTeamForDeath(group_id,id,player),
+			reason=reason,
+			keep_sec=keep_sec,
+			dead_at_ms=dead_at_ms,
+			deadline_ms=dead_at_ms+math.max(keep_sec,1)*1000,
+			start_tick=g_game_tick_serial or 0,
+			near_due_tick=(g_game_tick_serial or 0)+60,
+			near_remaining_ticks=60,
+			vehicle_ids={},
+			near_vehicle_ids={},
+			far_vehicle_ids={},
+			unresolved_vehicle_ids={},
+			classified_vehicle_ids={},
+			requested_vehicle_ids={},
+		}
+		g_dead_groups[group_key]=record
+		if g_savedata then g_savedata.dead_groups=g_dead_groups end
+		persistGroupParent(group_id,parent_id)
+		local parent_position=rememberGroupParentPosition(group_id,parent_id)
+		if parent_position then
+			record.parent_position={x=parent_position.x,y=parent_position.y,z=parent_position.z}
+			record.parent_position_at_ms=parent_position.sampled_at_ms or dead_at_ms
+		end
+		ciwsInvalidateFriendlies()
+	end
+	record.vehicle_ids=record.vehicle_ids or {}
+	record.near_vehicle_ids=record.near_vehicle_ids or {}
+	record.far_vehicle_ids=record.far_vehicle_ids or {}
+	record.unresolved_vehicle_ids=record.unresolved_vehicle_ids or {}
+	record.classified_vehicle_ids=record.classified_vehicle_ids or {}
+	record.requested_vehicle_ids=record.requested_vehicle_ids or {}
+	record.parent_id=record.parent_id or parent_id
+	if not record.team then record.team=team or groupTeamForDeath(group_id,id,player) end
+	collectDeadGroupMembers(record)
+	if not record.parent_position then
+		local cached=getRememberedGroupParentPosition(group_id)
+		if cached then
+			record.parent_position={x=cached.x,y=cached.y,z=cached.z}
+			record.parent_position_at_ms=record.parent_position_at_ms or cached.sampled_at_ms or record.dead_at_ms
+		end
+	end
+	for _,member_id in ipairs((function() local out={};for member_key in pairs(record.vehicle_ids) do out[#out+1]=tonumber(member_key) or member_key end;return out end)()) do
+		classifyDeadGroupVehicle(record,member_id,record.parent_position,false)
+	end
+	return record
+end
+
+local function deadGroupHasLiveLink(record)
+	for _,vehicle in ipairs(g_vehicles or {}) do
+		local player=vehicle.player
+		local registered=player and isRegisteredPlayer(player)
+		local debug_registered=player and player.is_debug_vehicle_player and g_debug_vehicle_players[vehicle.vehicle_id]==player
+		if deadGroupKey(vehicle.group_id)==deadGroupKey(record.group_id) and vehicle.alive and player and player.alive
+			and player.vehicle_id==vehicle.vehicle_id and (registered or debug_registered) then
+			return true
+		end
+	end
+	return false
+end
+
+local function removeDeadGroupRecord(group_key,record)
+	if g_dead_groups[group_key]~=record then return end
+	g_dead_groups[group_key]=nil
+	if g_savedata and g_savedata.dead_groups then g_savedata.dead_groups[group_key]=nil end
+	ciwsInvalidateFriendlies()
+	sendWebMapMissileKeepSec()
+end
+
+local function refreshDeadGroupPresence(record)
+	ensureDeadGroupRecordMaps(record)
+	local native_ids,native_ok=safeGetVehicleGroup(record.group_id)
+	if not native_ok then return false end
+	local present,seen={},{}
+	for _,id in ipairs(native_ids) do addUniqueVehicleId(present,seen,id) end
+	if #present==0 then
+		if next(record.vehicle_ids or {}) then ciwsInvalidateFriendlies() end
+		record.vehicle_ids={}
+		g_group_members[deadGroupKey(record.group_id)]={}
+		return true
+	end
+	local old=record.vehicle_ids or {}
+	local current={}
+	for _,id in ipairs(present) do current[tostring(id)]=true end
+	local changed=false
+	for id in pairs(old) do
+		if not current[tostring(id)] then
+			changed=true
+			clearExplicitDespawnVehicle(id)
+			record.near_vehicle_ids[tostring(id)]=nil
+			record.far_vehicle_ids[tostring(id)]=nil
+			record.unresolved_vehicle_ids[tostring(id)]=nil
+			record.classified_vehicle_ids[tostring(id)]=nil
+			record.requested_vehicle_ids[tostring(id)]=nil
+		end
+	end
+	if not changed then for id in pairs(current) do if not old[id] then changed=true;break end end end
+	record.vehicle_ids=current
+	g_group_members[deadGroupKey(record.group_id)]=current
+	for _,id in ipairs(present) do rememberGroupVehicle(record.group_id,id) end
+	if changed then ciwsInvalidateFriendlies() end
+	return true
+end
+
+local function dropDeadGroupVehicle(record,vehicle_id)
+	local key=tostring(vehicle_id)
+	ensureDeadGroupRecordMaps(record)
+	local group_key=deadGroupKey(record.group_id)
+	local members=g_group_members[group_key]
+	if members then members[key]=nil end
+	local contact=g_ciws_contacts and g_ciws_contacts[vehicle_id]
+	if contact and deadGroupKey(contact.group_id)==group_key then ciwsForgetContact(vehicle_id) end
+	noteDeadGroupVehicleDespawn(vehicle_id,record.group_id)
+end
+
+local function deadGroupVehicleIsPresentInGroup(vehicle_id,group_id)
+	local ids,native_ok=safeGetVehicleGroup(group_id)
+	if native_ok then
+		local key=tostring(normalizeVehicleId(vehicle_id))
+		for _,id in ipairs(ids) do
+			if tostring(normalizeVehicleId(id))==key then return true end
+		end
+		return false
+	end
+	return isVehicleConfirmedInGroup(vehicle_id,group_id)
+end
+
+local function queueDeadGroupCleanupNotices(record,vehicle_ids,now_ms,already_notified)
+	ensureDeadGroupRecordMaps(record)
+	local current_tick=g_game_tick_serial or 0
+	local due,seen={},{}
+	for _,id in ipairs(vehicle_ids or {}) do
+		local normalized=normalizeVehicleId(id)
+		if normalized then
+			local key=tostring(normalized)
+			local request=record.requested_vehicle_ids[key]
+			local retry_wait=request and now_ms-(request.at_ms or 0)<1000
+			local notice=record.cleanup_notice_ticks[key]
+			local notice_expired=type(notice)=='table'
+				and current_tick-(notice.notified_tick or -math.huge)>=g_cleanup_notice_ttl_ticks-g_cleanup_notice_ticks
+			if already_notified or (not retry_wait and (type(notice)~='table' or notice_expired)) then
+				addUniqueVehicleId(due,seen,normalized)
+			end
+		end
+	end
+	if #due==0 then return end
+	local notice_delay=g_has_webmap and g_cleanup_notice_ticks or 0
+	for _,id in ipairs(due) do
+		record.cleanup_notice_ticks[tostring(id)]={
+			notified_tick=current_tick,
+			delete_tick=current_tick+notice_delay,
+		}
+	end
+	if g_has_webmap and not already_notified then notifyWebMapPlannedDespawn(due) end
+end
+
+local function requestDeadGroupVehicleDeletes(record,vehicle_ids,now_ms,_,allow_delete)
+	ensureDeadGroupRecordMaps(record)
+	local candidates,seen={},{ }
+	for _,id in ipairs(vehicle_ids or {}) do
+		local normalized=normalizeVehicleId(id)
+		local key=normalized and tostring(normalized)
+		local request=key and record.requested_vehicle_ids[key]
+		if normalized and (not request or now_ms-(request.at_ms or 0)>=1000) then
+			addUniqueVehicleId(candidates,seen,normalized)
+		end
+	end
+	queueDeadGroupCleanupNotices(record,candidates,now_ms)
+	if not allow_delete then return end
+	local current_tick=g_game_tick_serial or 0
+	for _,id in ipairs(candidates) do
+		local key=tostring(id)
+		local notice=record.cleanup_notice_ticks[key]
+		if type(notice)=='table' and current_tick>=(notice.delete_tick or math.huge) then
+			local belongs=deadGroupVehicleIsPresentInGroup(id,record.group_id)
+			if belongs==false then
+				dropDeadGroupVehicle(record,id)
+			elseif belongs==true then
+				record.unresolved_vehicle_ids[key]=nil
+				markExplicitDespawn(record.group_id,{id},false)
+				local ok,result=true,server.despawnVehicle(id,true)
+				record.requested_vehicle_ids[key]={at_ms=now_ms,accepted=ok and result~=false}
+				record.cleanup_notice_ticks[key]=nil
+				if not ok or result==false then clearExplicitDespawnVehicle(id) end
+			else
+				record.unresolved_vehicle_ids[key]=true
+			end
+		end
+	end
+end
+
+local function requestDeadGroupFinalDelete(record,now_ms,allow_delete)
+	ensureDeadGroupRecordMaps(record)
+	local ids,native_ok=collectDeadGroupMembers(record)
+	if #ids==0 then
+		local group_ids,group_ok=safeGetVehicleGroup(record.group_id)
+		if group_ok and #group_ids==0 then return true end
+		return false
+	end
+	queueDeadGroupCleanupNotices(record,ids,now_ms)
+	if not allow_delete then return false end
+	local previous_request=record.group_delete_requested
+	if previous_request and now_ms-(previous_request.at_ms or 0)<1000 then return false end
+	if native_ok then
+		-- Re-read membership immediately before the group operation. IDs discovered
+		-- during the notice window receive their own full delay.
+		local current_ids,current_ok=safeGetVehicleGroup(record.group_id)
+		if current_ok then
+			local current,unique={},{ }
+			for _,id in ipairs(current_ids) do addUniqueVehicleId(current,unique,id) end
+			refreshDeadGroupPresence(record)
+			queueDeadGroupCleanupNotices(record,current,now_ms)
+			if #current==0 then return true end
+			local current_tick=g_game_tick_serial or 0
+			for _,id in ipairs(current) do
+				local notice=record.cleanup_notice_ticks[tostring(id)]
+				if type(notice)~='table' or current_tick<(notice.delete_tick or math.huge) then return false end
+			end
+			markExplicitDespawn(record.group_id,current,true)
+			local ok,result=true,server.despawnVehicleGroup(record.group_id,true)
+			local accepted=ok and result~=false
+			record.group_delete_requested={at_ms=now_ms,accepted=accepted}
+			if accepted then
+				for _,id in ipairs(current) do record.cleanup_notice_ticks[tostring(id)]=nil end
+			else
+				for _,id in ipairs(current) do clearExplicitDespawnVehicle(id) end
+				requestDeadGroupVehicleDeletes(record,current,now_ms,false,true)
+			end
+			return accepted
+		end
+	end
+	requestDeadGroupVehicleDeletes(record,ids,now_ms,false,true)
+	return false
+end
+
+-- 試合中だけでなく、再読込で待機状態に戻ったあとも、復元した撃破グループの後処理を進める。
+function shouldUpdateDeadGroups()
+	return g_in_game or next(g_dead_groups or {})~=nil
+end
+
+function updateDeadGroups()
+	local current_tick=g_game_tick_serial or 0
+	for _,record in pairs(g_dead_groups or {}) do
+		ensureDeadGroupRecordMaps(record)
+		if record.near_due_tick==nil then record.near_due_tick=current_tick+(record.near_remaining_ticks or 60) end
+		record.near_remaining_ticks=math.max(record.near_due_tick-current_tick,0)
+	end
+	if not g_savedata.gc_vehicle then return end
+	local now_ms=type(server.getTimeMillisec)=='function' and server.getTimeMillisec() or nil
+	if type(now_ms)~='number' then now_ms=(g_game_tick_serial or 0)*1000/60 end
+	for group_key,record in pairs(g_dead_groups or {}) do
+		if not record.finish_pending and not deadGroupHasLiveLink(record) then
+			local presence_ok=refreshDeadGroupPresence(record)
+			local parent_key=tostring(record.parent_id)
+			if record.parent_id and record.vehicle_ids[parent_key] then
+				rememberGroupParentPosition(record.group_id,record.parent_id)
+			end
+			if presence_ok and not next(record.vehicle_ids or {}) then
+				removeDeadGroupRecord(group_key,record)
+				clearGroupParentIfEmpty(record.group_id)
+			else
+				local near_due=current_tick>=(record.near_due_tick or math.huge)
+				local near_notice_due=current_tick>=(record.near_due_tick or math.huge)-g_cleanup_notice_ticks
+				local expired=now_ms>=(record.deadline_ms or math.huge)
+				if expired then
+					requestDeadGroupFinalDelete(record,now_ms,true)
+				else
+					if not record.parent_position then
+						if near_notice_due then requestDeadGroupFinalDelete(record,now_ms,near_due) end
+					elseif near_notice_due then
+						local retry_ids={}
+						local classify_parent=record.parent_position or getRememberedGroupParentPosition(record.group_id)
+						if record.parent_id and record.vehicle_ids[parent_key] then
+							local current_parent,position_ok=rememberGroupParentPosition(record.group_id,record.parent_id)
+							if position_ok then classify_parent=current_parent end
+						end
+						for id in pairs(record.vehicle_ids or {}) do
+							local vehicle_id=tonumber(id) or id
+							classifyDeadGroupVehicle(record,vehicle_id,classify_parent,true)
+							local request=record.requested_vehicle_ids[tostring(id)]
+							if record.near_vehicle_ids[tostring(id)] and (not request or now_ms-(request.at_ms or 0)>=1000) then
+								retry_ids[#retry_ids+1]=vehicle_id
+							end
+						end
+						requestDeadGroupVehicleDeletes(record,retry_ids,now_ms,presence_ok,near_due)
+					end
+				end
+				if not expired and now_ms>=(record.deadline_ms or math.huge)-g_cleanup_notice_ticks*1000/60 then
+					requestDeadGroupFinalDelete(record,now_ms,false)
+				end
+			end
+		end
+	end
+end
+
+function noteDeadGroupVehicleDespawn(vehicle_id,group_id)
+	local id=normalizeVehicleId(vehicle_id)
+	local group_key=deadGroupKey(group_id)
+	if not id then return end
+	local record=group_key and g_dead_groups[group_key]
+	if not record then
+		for key,candidate in pairs(g_dead_groups or {}) do
+			if candidate.vehicle_ids and candidate.vehicle_ids[tostring(id)] then
+				group_key,record=key,candidate
+				break
+			end
+		end
+	end
+	if record then
+		ensureDeadGroupRecordMaps(record)
+		record.vehicle_ids[tostring(id)]=nil
+		record.near_vehicle_ids[tostring(id)]=nil
+		record.far_vehicle_ids[tostring(id)]=nil
+		record.unresolved_vehicle_ids[tostring(id)]=nil
+		record.classified_vehicle_ids[tostring(id)]=nil
+		record.requested_vehicle_ids[tostring(id)]=nil
+		record.cleanup_notice_ticks[tostring(id)]=nil
+		ciwsInvalidateFriendlies()
+	end
+	clearExplicitDespawnVehicle(id)
+end
+
+function forgetVehicleFromOtherDeadGroups(vehicle_id,group_id)
+	local id=normalizeVehicleId(vehicle_id)
+	if not id or group_id==nil then return end
+	for _,record in pairs(g_dead_groups or {}) do
+		if deadGroupKey(record.group_id)~=deadGroupKey(group_id)
+			and record.vehicle_ids and record.vehicle_ids[tostring(id)] then
+			local members=g_group_members[deadGroupKey(record.group_id)]
+			if members then members[tostring(id)]=nil end
+			noteDeadGroupVehicleDespawn(id,record.group_id)
+		end
+	end
+end
+
+function cleanupDeadGroupsForFinish()
+	local ids,seen={},{ }
+	for group_key,record in pairs(g_dead_groups or {}) do
+		ensureDeadGroupRecordMaps(record)
+		record.finish_pending=true
+		local members=collectDeadGroupMembers(record)
+		for _,id in ipairs(members) do addUniqueVehicleId(ids,seen,id) end
+	end
+	ciwsInvalidateFriendlies()
+	return ids
+end
+
+local function hasExplicitDespawnForDeadGroup(record)
+	local group_key=deadGroupKey(record.group_id)
+	if group_key and g_explicit_despawn_groups[group_key] then return true end
+	for id in pairs(record.vehicle_ids or {}) do
+		local operation=g_explicit_despawn_vehicles[tostring(id)]
+		if operation and (operation.group_id==nil or deadGroupKey(operation.group_id)==group_key) then return true end
+	end
+	return false
+end
+
+function processPendingFinishedDeadGroups()
+	local now_ms=type(server.getTimeMillisec)=='function' and server.getTimeMillisec() or nil
+	if type(now_ms)~='number' then now_ms=(g_game_tick_serial or 0)*1000/60 end
+	for group_key,record in pairs(g_dead_groups or {}) do
+		if record.finish_pending then
+			ensureDeadGroupRecordMaps(record)
+			local presence_ok=refreshDeadGroupPresence(record)
+			if presence_ok and not next(record.vehicle_ids) then
+				removeDeadGroupRecord(group_key,record)
+				clearGroupParentIfEmpty(record.group_id)
+			else
+				local ids=collectDeadGroupMembers(record)
+				if not hasExplicitDespawnForDeadGroup(record) then
+					requestDeadGroupFinalDelete(record,now_ms,true)
+				end
+				if #ids==0 and presence_ok then
+					removeDeadGroupRecord(group_key,record)
+					clearGroupParentIfEmpty(record.group_id)
+				end
+			end
+		end
+	end
+end
+
+function isDeadGroupVehicle(vehicle_id,group_id)
+	local id_key=vehicleIdKey(vehicle_id)
+	if group_id==nil and id_key then
+		local data,is_success
+		if type(server.getVehicleData)=='function' then
+			local ok,result,success=true,server.getVehicleData(vehicle_id)
+			if ok then data,is_success=result,success end
+		end
+		if is_success==true and data then group_id=data.group_id end
+	end
+	local explicit=id_key and g_explicit_despawn_vehicles[id_key]
+	if explicit and (group_id==nil or explicit.group_id==nil or deadGroupKey(explicit.group_id)==deadGroupKey(group_id)) then return true end
+	if group_id~=nil and g_explicit_despawn_groups[deadGroupKey(group_id)] then return true end
+	for _,record in pairs(g_dead_groups or {}) do
+		local same_group=group_id==nil or deadGroupKey(record.group_id)==deadGroupKey(group_id)
+		if same_group and ((id_key and record.vehicle_ids and record.vehicle_ids[id_key])
+			or (group_id~=nil and deadGroupKey(record.group_id)==deadGroupKey(group_id))) then
+			return true,record
+		end
+	end
+	return false
+end
+
+function clearGroupParentIfEmpty(group_id)
+	local group_key=deadGroupKey(group_id)
+	if not group_key then return false end
+	local ids,native_ok=safeGetVehicleGroup(group_id)
+	if native_ok and #ids>0 then
+		local members={}
+		for _,id in ipairs(ids) do members[tostring(id)]=true end
+		g_group_members[group_key]=members
+		return false
+	end
+	if not native_ok then
+		local members=g_group_members[group_key] or {}
+		if next(members) then return false end
+		for id,contact in pairs(g_ciws_contacts or {}) do
+			if deadGroupKey(contact.group_id)==group_key then return false end
+		end
+		for _,vehicle in ipairs(g_vehicles or {}) do
+			if deadGroupKey(vehicle.group_id)==group_key then return false end
+		end
+	end
+	g_group_members[group_key]=nil
+	g_group_parents[group_key]=nil
+	g_group_parents[group_id]=nil
+	g_group_parent_positions[group_key]=nil
+	if g_savedata then
+		if g_savedata.group_parents then g_savedata.group_parents[group_key]=nil;g_savedata.group_parents[group_id]=nil end
+		if g_savedata.group_parent_positions then g_savedata.group_parent_positions[group_key]=nil end
+	end
+	return true
+end
+
+function reconcileDeadGroupReuse(group_id,vehicle_id)
+	local group_key=deadGroupKey(group_id)
+	local record=group_key and g_dead_groups[group_key]
+	if not record then return false end
+	local native_ids,native_ok=safeGetVehicleGroup(group_id)
+	local current={}
+	if native_ok then
+		for _,id in ipairs(native_ids) do current[tostring(id)]=true end
+	else
+		local unknown=not next(record.vehicle_ids or {})
+		for id in pairs(record.vehicle_ids or {}) do
+			local belongs=isVehicleConfirmedInGroup(id,group_id)
+			if belongs==true then
+				current[tostring(id)]=true
+			elseif belongs==nil then
+				unknown=true
+			end
+		end
+		if unknown then return true end
+		if isVehicleConfirmedInGroup(vehicle_id,group_id)==true then current[tostring(vehicle_id)]=true end
+	end
+	local old_member_still_present=false
+	for id in pairs(record.vehicle_ids or {}) do
+		if id~=tostring(vehicle_id) and current[tostring(id)] then old_member_still_present=true;break end
+	end
+	if old_member_still_present then
+		record.vehicle_ids=current
+		g_group_members[group_key]=current
+		return true
+	end
+	removeDeadGroupRecord(group_key,record)
+	g_group_parents[group_key]=nil
+	g_group_parent_positions[group_key]=nil
+	g_group_members[group_key]=current
+	if g_savedata then
+		if g_savedata.group_parents then g_savedata.group_parents[group_key]=nil end
+		if g_savedata.group_parent_positions then g_savedata.group_parent_positions[group_key]=nil end
+	end
+	return false
+end
+
+function addDeadGroupFriendlyVehicles(team,friendly)
+	if not team then return friendly end
+	for _,record in pairs(g_dead_groups or {}) do
+		if record.team==team and not record.finish_pending then
+			for id in pairs(record.vehicle_ids or {}) do
+				local vehicle_id=tonumber(id) or id
+				local contact=g_ciws_contacts[vehicle_id]
+				if not contact or deadGroupKey(contact.group_id)==deadGroupKey(record.group_id) then friendly[vehicle_id]=true end
+			end
+			for id,contact in pairs(g_ciws_contacts or {}) do
+				if deadGroupKey(contact.group_id)==deadGroupKey(record.group_id) then friendly[id]=true end
+			end
+		end
+	end
+	return friendly
+end
+
 function clearDebugVehicle(vehicle_id)
 	local debug_player=g_debug_vehicle_players[vehicle_id]
 	if not debug_player then return end
@@ -4683,6 +6121,9 @@ end
 
 function debugJoinVehicle(vehicle_id)
 	vehicle_id=vehicle_id//1|0
+	if isDeadGroupVehicle(vehicle_id) then return 'blocked' end
+	local dead_data,dead_data_ok=server.getVehicleData(vehicle_id)
+	if dead_data_ok and dead_data and isDeadGroupVehicle(vehicle_id,dead_data.group_id) then return 'blocked' end
 	if isVehicleOccupiedByPlayer(vehicle_id) then
 		clearDebugVehicle(vehicle_id)
 		return 'occupied'
@@ -4743,6 +6184,15 @@ function debugJoinAllVehicles()
 end
 
 function registerVehicle(vehicle_id,player)
+	local known_group_id
+	if type(server.getVehicleData)=='function' then
+		local ok,data,is_success=true,server.getVehicleData(vehicle_id)
+		if ok and is_success and data then known_group_id=data.group_id end
+	end
+	local known=findVehicle(vehicle_id)
+	local known_contact=g_ciws_contacts and g_ciws_contacts[vehicle_id]
+	known_group_id=known_group_id or (known and known.group_id) or (known_contact and known_contact.group_id)
+	if isDeadGroupVehicle(vehicle_id,known_group_id) then return nil end
 	ciwsInvalidateFriendlies()
 	-- 実プレイヤーが乗った場合は、debug1 の擬似プレイヤーを必ず解除する。
 	if not player.is_debug_vehicle_player then
@@ -4768,11 +6218,13 @@ function registerVehicle(vehicle_id,player)
 
 	local data,is_success=server.getVehicleData(vehicle_id)
 	if not is_success then return end
+	if isDeadGroupVehicle(vehicle_id,data and data.group_id) then return end
 	local component_data,is_success=server.getVehicleComponents(vehicle_id)
 	if not is_success then return end
 
 	-- シートのない車両は登録しない
 	if #component_data.components.seats < 1 then return end
+	rememberGroupVehicle(data.group_id,vehicle_id)
 
 	if not player.is_debug_vehicle_player then
 		announce("Vehicle registered. Voxels:"..tostring(component_data.voxels//1|0), player.id)
@@ -4914,15 +6366,17 @@ end
 
 function updateVehicle(vehicle)
 	if not vehicle.alive then
+		if isDeadGroupVehicle(vehicle.vehicle_id,vehicle.group_id) then return end
 		if vehicle.gc_time>0 then
 			vehicle.gc_time=vehicle.gc_time-1
 		elseif g_savedata.gc_vehicle then
-			server.despawnVehicleGroup(vehicle.group_id, true)
+			plannedDespawnVehicleGroup(vehicle.group_id,{vehicle.vehicle_id})
 		end
 		return
 	end
 
 	local vehicle_id=vehicle.vehicle_id
+	local death_reason
 
 	if vehicle.damage_in_frame>0 then
 		local damage_in_frame=math.min(vehicle.damage_in_frame, g_savedata.max_damage)//1|0
@@ -4933,6 +6387,7 @@ function updateVehicle(vehicle)
 
 			if vehicle.hp==0 then
 				vehicle.alive=false
+				death_reason='hp_zero'
 			end
 
 			for peer_id,player in pairs(g_players) do
@@ -4971,6 +6426,9 @@ function updateVehicle(vehicle)
 	end
 
 	vehicle.damage_popup_trans=server.getVehiclePos(vehicle_id)
+	if vehicle_id==getParentID(vehicle.group_id,vehicle_id) then
+		rememberGroupParentPosition(vehicle.group_id,vehicle_id,vehicle.damage_popup_trans)
+	end
 	local popup_trans=vehicle.damage_popup_trans
 	if popup_trans then
 		local has_damage_popup_team = vehicle.damage_popup_time_team>0 and vehicle.damage_popup_value_team>=g_savedata.min_damage_popup
@@ -5044,15 +6502,18 @@ function updateVehicle(vehicle)
 	vehicle.damage_in_frame=0
 
 	if g_savedata.sunk_depth>0 then
-		local vehicle_trans=server.getVehiclePos(vehicle_id)
-		local x,y,z=matrix.position(vehicle_trans)
-		if y<-g_savedata.sunk_depth then
+		local position,position_ok=safeGetVehiclePosition(vehicle_id)
+		if position_ok and position.y<-g_savedata.sunk_depth then
 			vehicle.alive=false
+			death_reason=death_reason or 'sunk'
 		end
 	end
 
 	if vehicle.alive then
 		return
+	end
+	if g_in_game then
+		beginDeadGroup(vehicle_id,vehicle.player and vehicle.player.team,death_reason or 'vehicle_destroyed',vehicle.group_id,nil,vehicle.player)
 	end
 
 	-- explode
@@ -5449,7 +6910,30 @@ function finishGame(is_abort)
 		end
 	end
 
-	server.command("?cleanup")
+	local cleanup_ids=cleanupDeadGroupsForFinish()
+	for _,members in pairs(g_group_members or {}) do
+		for id in pairs(members) do cleanup_ids[#cleanup_ids+1]=id end
+	end
+	for id in pairs(g_ciws_contacts or {}) do cleanup_ids[#cleanup_ids+1]=id end
+	for _,vehicle in ipairs(g_vehicles or {}) do cleanup_ids[#cleanup_ids+1]=vehicle.vehicle_id end
+	local finish_cleanup_delete_tick=(g_game_tick_serial or 0)+g_cleanup_notice_ticks+1
+	for _,operation in ipairs(g_pending_explicit_despawns or {}) do
+		if operation.pending then
+			for id in pairs(operation.remaining or {}) do
+				cleanup_ids[#cleanup_ids+1]=tonumber(id) or id
+				operation.delete_ticks[id]=math.max(operation.delete_ticks[id] or 0,finish_cleanup_delete_tick)
+			end
+		end
+	end
+	notifyWebMapPlannedDespawn(cleanup_ids)
+	for _,record in pairs(g_dead_groups or {}) do
+		if record.finish_pending then
+			local ids={}
+			for id in pairs(record.vehicle_ids or {}) do ids[#ids+1]=tonumber(id) or id end
+			queueDeadGroupCleanupNotices(record,ids,type(server.getTimeMillisec)=='function' and server.getTimeMillisec() or 0,true)
+		end
+	end
+	queueServerCommand("?cleanup",g_cleanup_notice_ticks)
 	-- 終了・中止・時間切れを含む全終了経路で表示を即時解除する。
 	sendWebMapBattleArea(true)
 end
@@ -6174,7 +7658,7 @@ end
 function despawnSupply(peer_id)
 	local supply=g_savedata.supply_vehicles[peer_id]
 	if supply then
-		server.despawnVehicle(supply.vehicle_id, true)
+		plannedDespawnVehicle(supply.vehicle_id)
 		server.removeMapID(-1, supply.ui_id)
 		g_savedata.supply_vehicles[peer_id]=nil
 	end
@@ -6183,11 +7667,11 @@ end
 function clearSupplies()
 	for peer_id,supply in pairs(g_savedata.supply_vehicles) do
 		if type(supply)=='table' then
-			server.despawnVehicle(supply.vehicle_id, true)
+			plannedDespawnVehicle(supply.vehicle_id)
 			server.removeMapID(-1, supply.ui_id)
 		else
 			-- for backward compatibility
-			server.despawnVehicle(supply, true)
+			plannedDespawnVehicle(supply)
 		end
 	end
 	g_savedata.supply_vehicles={}
@@ -6322,7 +7806,7 @@ function cancelPendingCenterFlagSpawns(name)
 	for i = #g_pending_center_flag_spawns, 1, -1 do
 		local pending = g_pending_center_flag_spawns[i]
 		if not name or pending.name == name then
-			server.despawnVehicle(pending.check_vehicle_id, true)
+			plannedDespawnVehicle(pending.check_vehicle_id)
 			table.remove(g_pending_center_flag_spawns, i)
 		end
 	end
@@ -6359,7 +7843,7 @@ function updatePendingCenterFlagSpawns()
 		pending.tries = pending.tries + 1
 		local ground_altitude = getGroundAltitudeFromChecker(pending.check_vehicle_id, pending.team_placement)
 		if ground_altitude or pending.tries >= 600 then
-			server.despawnVehicle(pending.check_vehicle_id, true)
+			plannedDespawnVehicle(pending.check_vehicle_id)
 			table.remove(g_pending_center_flag_spawns, i)
 			if pending.team_placement and ground_altitude and ground_altitude < 0 then
 				spawnCarrierFlag(pending.peer_id, pending.name, pending.x, pending.z, pending.heading)
@@ -6583,13 +8067,13 @@ function swapFlagPositions(peer_id)
 		local new_red=respawnFlagAtPlacement('flag_red',blue_flag,blue_matrix)
 		local new_blue=respawnFlagAtPlacement('flag_blue',red_flag,red_matrix)
 		if not new_red or not new_blue then
-			if new_red then server.despawnVehicle(new_red,true) end
-			if new_blue then server.despawnVehicle(new_blue,true) end
+			if new_red then plannedDespawnVehicle(new_red) end
+			if new_blue then plannedDespawnVehicle(new_blue) end
 			announce('Failed to replace carrier flags; positions unchanged.',peer_id)
 			return false
 		end
-		server.despawnVehicle(red_flag.vehicle_id,true)
-		server.despawnVehicle(blue_flag.vehicle_id,true)
+		plannedDespawnVehicle(red_flag.vehicle_id)
+		plannedDespawnVehicle(blue_flag.vehicle_id)
 		red_flag.vehicle_id=new_red
 		blue_flag.vehicle_id=new_blue
 		server.setVehicleTooltip(new_red,getFlagDisplayText('RED'))
@@ -6663,7 +8147,7 @@ function despawnFlag(peer_id, name, keep_carrier)
 	end
 	local flag=g_savedata.flag_vehicles[name]
 	if flag then
-		server.despawnVehicle(flag.vehicle_id, true)
+		plannedDespawnVehicle(flag.vehicle_id)
 		server.removeMapID(-1, flag.ui_id)
 		g_savedata.flag_vehicles[name]=nil
 	end
@@ -6890,7 +8374,7 @@ function updateCarrierMissileCleanup()
 			if distance>radius then
 				-- left the radius: a near miss, kept
 			elseif moved<g_carrier_missile_still then
-				server.despawnVehicle(id,true)
+				plannedDespawnVehicle(id)
 			elseif candidate.ticks<g_carrier_missile_watch_ticks then
 				candidate.x,candidate.y,candidate.z,candidate.ticks=x,y,z,candidate.ticks+1
 				g_carrier_missile_despawns[id]=candidate
@@ -7172,7 +8656,7 @@ function deleteAircraftCarrier(peer_id, silent, owner)
 	state.vehicle_ids={}
 	local removed=0
 	for _,vehicle_id in ipairs(ids) do
-		local deleted=server.despawnVehicle(vehicle_id,true)
+		local deleted=plannedDespawnVehicle(vehicle_id)
 		local _,exists=server.getVehicleData(vehicle_id)
 		if deleted or not exists then
 			state.transforms[vehicle_id]=nil
