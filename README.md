@@ -728,6 +728,28 @@ WebMap からの応答は、サーバーコマンド `?event webmap_cache_regist
 
 WebMap の `finish_SJAC` / `finish_SGAC` は生存チーム判定による勝利・引き分け時だけ送信します。時間切れ、Admin による中止、参加者 0 件による中断の経路では送信しません。
 
+#### キルログの連携（WebMap → Matchmaker）
+
+WebMap は、サーバーが作ったキルログをチャットへ出すとき、Matchmaker へ次の 2 つのサーバーコマンドも送ります。どちらも、プレイヤーが手で打つコマンドではありません。
+
+| コマンド | 引数 | 使い道 |
+| --- | --- | --- |
+| `?event webmap_kill_log` | `<撃破された車両ID>` | Matchmaker 自身の `Kill Log` の重複を抑える。 |
+| `?event webmap_kill_stat` | `<killer_team> <killer_name> <victim_team> <victim_name> <distance_m>` | 試合終了時のキル数・最大キル距離の集計。 |
+
+- **`Kill Log` の保留**: プレイヤーが撃破されたとき、WebMap があり撃破された車両が分かれば、`Kill Log`（`<name> is dead.`）をすぐには出さず 60 tick（1 秒）保留します。その間に同じ車両 ID の `webmap_kill_log` が届けば出しません。届かなければ 1 秒後に出します。WebMap のキルログが先に届いていた場合（直近 1 秒）も出しません。車両なしの死亡、WebMap 未検出、車両が消えたことによる死亡は、すぐに出します。
+- **キル数の集計**: `webmap_kill_stat` は、試合中と終了後の 2 秒間だけ数えます。名前の空白は `_` に置き換えて送り、Matchmaker も同じ変換で参加者の名前と照合します（`Alice Bob` と `Alice_Bob` は同じ名前として数えます）。`killer_team` と `victim_team` が同じ（味方撃ち）は数えません。`distance_m` は整数 m（小数・負数・数値でない値は整数に丸めるか 0 とします）。
+- **試合終了時の表示**: 試合が終わって 2 秒後に、キル数の多い順（同数は名前順）に 1 行ずつ出します。0 キルのプレイヤーは出さず、誰も 0 キルより多くなければ何も出しません。管理者による中止では出しません。次の試合の開始時に数え直します。
+
+```text
+[Matchmaker] ===== Kills =====
+[Matchmaker] [RED]   sim010     4kill  max 3120m
+[Matchmaker] [BLUE]  mottii_jp  2kill
+```
+
+- 列は、ゲームの文字幅（`getWidth`）で測って空白でそろえます。ASCII 以外の文字（日本語など）は幅を正確に測れないため、ずれることがあります。
+- `?event` はプレイヤーが手で打つこともでき、送り手を確かめていません（既存の `webmap_cache_*` と同じ）。そのため、この 2 つのコマンドも手で打てば、集計や `Kill Log` の抑止を偽装できます。
+
 #### 戦闘エリア同期
 
 `?wm battle_area` へ、RED / BLUE / CENTER の旗車両 ID と CENTER の半径、空母区画の車両 ID を JSON で送信します。座標は含めず、存在しない旗は `null` とします。`radius_m` は CENTER のみに含め、現在半径を整数へ丸めた値です。`hidden_vehicle_ids` は全空母区画の車両 ID、`carrier_teams` はそのチーム別内訳（RED / BLUE / PINK / YELLOW。YLW と Standby は YELLOW）です。チームのない手動空母は `hidden_vehicle_ids` にだけ含みます。

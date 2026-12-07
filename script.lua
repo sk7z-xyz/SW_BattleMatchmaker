@@ -518,7 +518,11 @@ function handleWebMapCacheEvent(event_name, ...)
 			g_kill_counts[killer_name]=entry
 		end
 		entry.count=entry.count+1
-		entry.max_distance=math.max(entry.max_distance or 0,tonumber(args[5]) or 0)
+		-- 距離は整数 m。小数・負数・非数が来ても、表示の string.format('%d') で落ちないよう整数に丸める。
+		local distance=tonumber(args[5]) or 0
+		if distance~=distance or distance<0 then distance=0 end
+		distance=math.floor(math.min(distance,1000000)+0.5)
+		entry.max_distance=math.max(entry.max_distance or 0,distance)
 		return
 	end
 	if event_name=='webmap_kill_log' then
@@ -4871,12 +4875,13 @@ function dismiss(team, peer_id)
 	end
 end
 
-function kill(peer_id)
+function kill(peer_id, known_vehicle_id)
 	if not g_in_game then return end
 	local player=g_players[peer_id]
 	if not player or not player.alive then return end
 	local vehicle_id=player.vehicle_id
-	local killed_vehicle_id=vehicle_id
+	-- 車両の撃破で呼ぶ側は、先に player.vehicle_id を -1 にするため、撃破された車両の ID を known_vehicle_id で渡す（WebMap のキルログとの照合に使う）。
+	local killed_vehicle_id=known_vehicle_id or vehicle_id
 	player.alive=false
 	player.vehicle_id=-1
 	if not player.awaiting_vehicle and isVipPlayer(player) then
@@ -6268,6 +6273,8 @@ function clearDebugVehicle(vehicle_id)
 	g_team_status_dirty=true
 	ciwsInvalidateFriendlies()
 	g_player_status_dirty=true
+	-- 擬似プレイヤーが生存者の数から外れるので、勝敗判定をやり直す。
+	if g_in_game then g_finish_dirty=true end
 end
 
 -- debug1 用: 実プレイヤーを g_players に追加せず、車両だけを試合管理へ参加させる。
@@ -6722,7 +6729,7 @@ function updateVehicle(vehicle)
 			end
 
 			player.vehicle_id=-1
-			kill(peer_id)
+			kill(peer_id,vehicle_id)
 		end
 	end
 
