@@ -28,15 +28,12 @@ g_pending_kill_logs={} -- {{name=string, vehicle_id=number, due=number}} WebMap 
 g_recent_webmap_kills={} -- {[vehicle_id]=受信した tick} WebMap のキルログが先に届いた場合の照合用
 KILL_LOG_WAIT_TICKS=60 -- WebMap のキルログを待つ時間（1 秒）
 -- キルログの重複抑止: WebMap のキルログ（?event webmap_kill_log <vehicle_id>）が KILL_LOG_WAIT_TICKS 以内に届けば Matchmaker のキルログは出さない。
-KILL_LOG_WAIT_TICKS=60
 FINISH_DELAY_TICKS=60 -- 勝敗が決まってから終了処理を行うまでの待ち時間（1 秒）。WebMap のキルログなどが遅れて届くのを待つ
 g_finish_due=nil -- 終了処理を行う g_game_tick_serial。nil なら勝敗は未確定
 -- 試合ごとのキル数: WebMap のキルログ（?event webmap_kill_stat）から数え、試合終了の少し後に一覧を出す。
 KILL_SUMMARY_DELAY_TICKS=120 -- 終了直前のキルログが WebMap から遅れて届くのを待つ（2 秒）
 g_kill_counts={} -- {[エンコード済みの名前]={team=string, count=number}}
 g_kill_summary_due=nil -- 一覧を出す g_game_tick_serial。nil なら予定なし
-g_pending_kill_logs={} -- {{name=string, vehicle_id=number, due=number(g_game_tick_serial)}}
-g_recent_webmap_kills={} -- {[vehicle_id]=受信時の g_game_tick_serial}
 g_webmap_restore_link_requests={} -- {[parent_vehicle_id]={steam_id=string, peer_id=number|nil, retries=number}}
 g_tick_count=0
 g_game_tick_serial=0
