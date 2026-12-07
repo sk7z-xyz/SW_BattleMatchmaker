@@ -575,6 +575,10 @@ kill(10)
 assert(g_dead_groups['100'],"last player's vehicle should enter the common record before finish processing")
 assert(g_finish_dirty,'last player death must schedule the match-end check')
 checkFinish()
+-- 勝敗が決まっても FINISH_DELAY_TICKS 待ってから終了処理を行う。
+assert(g_in_game and g_finish_due,'match end must wait FINISH_DELAY_TICKS before finishing')
+g_game_tick_serial=g_game_tick_serial+FINISH_DELAY_TICKS
+checkFinish()
 assert(not g_in_game and g_dead_groups['100'] and g_dead_groups['100'].finish_pending,
 	'last-player death must stop maintenance immediately and queue vehicle cleanup')
 local finished_group_deletes=#despawned_groups

@@ -23,6 +23,17 @@ g_vip={team='OFF',steam_id=nil,defeated_teams={}}
 -- WebMap のリスポーンキャッシュ登録状態（Bridge と同様に Lua 再起動時に消える）
 g_player_steam_ids={} -- {[peer_id]=steamid64}
 g_webmap_cache_by_steam={} -- {[steamid64]={vehicle_name=string|nil, pending_vehicle_name=string|nil, pending_group_id=number|nil, restore_pending=boolean|nil}}
+g_kill_log_tick=0 -- キルログの保留用の tick カウンタ（onTick で進める）
+g_pending_kill_logs={} -- {{name=string, vehicle_id=number, due=number}} WebMap のキルログが来なければ Matchmaker のキルログを出す
+g_recent_webmap_kills={} -- {[vehicle_id]=受信した tick} WebMap のキルログが先に届いた場合の照合用
+KILL_LOG_WAIT_TICKS=60 -- WebMap のキルログを待つ時間（1 秒）
+-- キルログの重複抑止: WebMap のキルログ（?event webmap_kill_log <vehicle_id>）が KILL_LOG_WAIT_TICKS 以内に届けば Matchmaker のキルログは出さない。
+FINISH_DELAY_TICKS=60 -- 勝敗が決まってから終了処理を行うまでの待ち時間（1 秒）。WebMap のキルログなどが遅れて届くのを待つ
+g_finish_due=nil -- 終了処理を行う g_game_tick_serial。nil なら勝敗は未確定
+-- 試合ごとのキル数: WebMap のキルログ（?event webmap_kill_stat）から数え、試合終了の少し後に一覧を出す。
+KILL_SUMMARY_DELAY_TICKS=120 -- 終了直前のキルログが WebMap から遅れて届くのを待つ（2 秒）
+g_kill_counts={} -- {[エンコード済みの名前]={team=string, count=number}}
+g_kill_summary_due=nil -- 一覧を出す g_game_tick_serial。nil なら予定なし
 g_webmap_restore_link_requests={} -- {[parent_vehicle_id]={steam_id=string, peer_id=number|nil, retries=number}}
 g_tick_count=0
 g_game_tick_serial=0
@@ -152,6 +163,18 @@ function requestWebMapVehicleCache(peer_id, vehicle)
 	server.command('?wm cache vehicle '..tostring(vehicle.vehicle_id)..' '..steam_id)
 end
 
+-- SGAC でチームに入っているプレイヤーの親ビークル(スポーン・?mm order による復元)の WeaponLink 確認を WebMap に頼む。
+-- WebMap はリンク一覧が 0 件のときだけ全員に警告する。同じ車両には 1 回だけ頼む。
+g_weapon_link_checked={} -- {[vehicle_id]=true}
+function requestWebMapWeaponLinkCheck(peer_id, vehicle_id)
+	if not g_has_webmap or g_savedata.game_mode_sjac~=false then return end
+	local player=g_players[peer_id]
+	if not player or g_weapon_link_checked[vehicle_id] then return end
+	g_weapon_link_checked[vehicle_id]=true
+	local owner_name=tostring(player.name or peer_id):gsub('%s','_')
+	queueServerCommand('?wm weapon_link_check '..tostring(vehicle_id)..' '..owner_name,1)
+end
+
 function requestWebMapVehicleRestore(peer_id)
 	if not g_has_webmap then return false end
 	local steam_id=getPlayerSteamId(peer_id)
@@ -182,7 +205,7 @@ end
 function requestWebMapVehicleRestoreWithAnnounce(peer_id)
 	local restore_requested,restore_reason=requestWebMapVehicleRestore(peer_id)
 	if restore_requested then
-		announce('Vehicle restore requested.', peer_id)
+		debugAnnounce('Vehicle restore requested.', peer_id)
 	elseif restore_reason=='pending' then
 		announce('Vehicle restore is already in progress.', peer_id)
 	else
@@ -311,7 +334,7 @@ function orderSpectatorVehicle(peer_id)
 		group_id=data.group_id,
 		name=record.name or getVehicleDisplayName(data),
 	})
-	announce('Vehicle ordered.', peer_id)
+	debugAnnounce('Vehicle ordered.', peer_id)
 end
 
 -- チーム未参加のプレイヤー用の ?mm remove。order と同じく自分でスポーン（または復元）した車両だけを対象にする。
@@ -338,7 +361,7 @@ function removeSpectatorVehicle(peer_id)
 	end
 
 	plannedDespawnVehicleGroup(data.group_id,{record.vehicle_id})
-	announce('Your vehicle group has been removed.', peer_id)
+	debugAnnounce('Your vehicle group has been removed.', peer_id)
 end
 
 function tryLinkRestoredVehicle(parent_vehicle_id)
@@ -365,7 +388,7 @@ function tryLinkRestoredVehicle(parent_vehicle_id)
 		g_spectator_cache_requests[parent_vehicle_id]=nil
 		g_vehicle_owners[parent_vehicle_id]=peer_id
 		g_webmap_restore_link_requests[parent_vehicle_id]=nil
-		announce('Vehicle restored.', peer_id)
+		debugAnnounce('Vehicle restored.', peer_id)
 		return true
 	end
 
@@ -384,9 +407,10 @@ function tryLinkRestoredVehicle(parent_vehicle_id)
 		setSpawnedVehicleOwner(request.steam_id, parent_vehicle_id, vehicle.name)
 		g_spectator_cache_requests[parent_vehicle_id]=nil
 		if g_has_webmap then bindVehicleTeamToWebMap(parent_vehicle_id, player.team) end
+		requestWebMapWeaponLinkCheck(peer_id, parent_vehicle_id)
 		g_webmap_restore_link_requests[parent_vehicle_id]=nil
 		g_player_status_dirty=true
-		announce('Vehicle restored.', peer_id)
+		debugAnnounce('Vehicle restored.', peer_id)
 		return true
 	end
 	return false
@@ -416,8 +440,112 @@ function updateWebMapRestoreLinks()
 	end
 end
 
+-- プレイヤーの撃破を知らせる。WebMap があり、撃破された車両が分かるときは、WebMap のキルログを少し待つ（重複を避ける）。
+function requestKillLog(name, vehicle_id)
+	local function show() notify('Kill Log', name..' is dead.', 9, -1) end
+	if not g_has_webmap or not vehicle_id or vehicle_id<0 then
+		show()
+		return
+	end
+	local now=g_game_tick_serial or 0
+	local received=g_recent_webmap_kills[vehicle_id]
+	if received and now-received<=KILL_LOG_WAIT_TICKS then return end
+	g_pending_kill_logs[#g_pending_kill_logs+1]={name=name, vehicle_id=vehicle_id, due=now+KILL_LOG_WAIT_TICKS}
+end
+
+-- WebMap のキルログの名前は空白を含められないので、?event で渡すときに空白を _ にしている。同じ変換で照合する。
+function encodeKillStatName(name)
+	return (tostring(name or ''):gsub('%s','_'))
+end
+
+function showKillSummary()
+	local lines={}
+	for encoded,entry in pairs(g_kill_counts) do
+		if entry.count>0 then
+			local display=encoded
+			for _,player in pairs(g_players) do
+				if encodeKillStatName(player.name)==encoded then display=tostring(player.name); break end
+			end
+			lines[#lines+1]={name=display,team=entry.team,count=entry.count,max_distance=entry.max_distance or 0}
+		end
+	end
+	g_kill_counts={}
+	if #lines==0 then return end
+	table.sort(lines,function(a,b)
+		if a.count~=b.count then return a.count>b.count end
+		return a.name<b.name
+	end)
+	-- "[RED]  name  3kill" の形。ゲームのフォントは等幅ではないので、文字幅（getWidth）を測って空白で桁をそろえる。
+	local gap_width=getWidth(string.byte(' '))*2
+	local tag_width,name_width,kill_width=0,0,0
+	for _,line in ipairs(lines) do
+		line.tag='['..tostring(line.team)..']'
+		line.kills=line.count..'kill'
+		tag_width=math.max(tag_width,getTextWidth(line.tag))
+		name_width=math.max(name_width,getTextWidth(line.name))
+		kill_width=math.max(kill_width,getTextWidth(line.kills))
+	end
+	announce('===== Kills =====',-1)
+	for _,line in ipairs(lines) do
+		-- 最大キル距離（そのプレイヤーが取ったキルのうち、撃った車両と撃墜された車両がいちばん離れていたもの）。距離が分からなければ出さない。
+		local longest=line.max_distance>0 and ('max '..string.format('%d',line.max_distance)..'m') or ''
+		announce(padTextToWidth(line.tag,tag_width+gap_width)..padTextToWidth(line.name,name_width+gap_width)..padTextToWidth(line.kills,kill_width+gap_width)..longest,-1)
+	end
+end
+
+function updatePendingKillLogs()
+	local now=g_game_tick_serial or 0
+	if g_kill_summary_due and now>=g_kill_summary_due then
+		g_kill_summary_due=nil
+		showKillSummary()
+	end
+	for vehicle_id,received in pairs(g_recent_webmap_kills) do
+		if now-received>KILL_LOG_WAIT_TICKS*2 then g_recent_webmap_kills[vehicle_id]=nil end
+	end
+	if #g_pending_kill_logs==0 then return end
+	local remaining={}
+	for _,entry in ipairs(g_pending_kill_logs) do
+		if entry.due<=now then
+			notify('Kill Log', entry.name..' is dead.', 9, -1)
+		else
+			remaining[#remaining+1]=entry
+		end
+	end
+	g_pending_kill_logs=remaining
+end
+
 function handleWebMapCacheEvent(event_name, ...)
 	local args={...}
+	if event_name=='webmap_kill_stat' then
+		-- 形式: ?event webmap_kill_stat <killer_team> <killer_name> <victim_team> <victim_name> <distance_m>（名前の空白は _。距離がなければ 0）
+		if not (g_in_game or g_kill_summary_due) then return end
+		local killer_team,killer_name,victim_team,victim_name=args[1],args[2],args[3],args[4]
+		if not killer_team or not killer_name or not victim_team or not victim_name then return end
+		if killer_team==victim_team then return end -- 味方撃ちは数えない
+		local entry=g_kill_counts[killer_name]
+		if not entry then
+			entry={team=killer_team,count=0,max_distance=0}
+			g_kill_counts[killer_name]=entry
+		end
+		entry.count=entry.count+1
+		-- 距離は整数 m。小数・負数・非数が来ても、表示の string.format('%d') で落ちないよう整数に丸める。
+		local distance=tonumber(args[5]) or 0
+		if distance~=distance or distance<0 then distance=0 end
+		distance=math.floor(math.min(distance,1000000)+0.5)
+		entry.max_distance=math.max(entry.max_distance or 0,distance)
+		return
+	end
+	if event_name=='webmap_kill_log' then
+		local vehicle_id=tonumber(args[1])
+		if not vehicle_id then return end
+		g_recent_webmap_kills[vehicle_id]=g_game_tick_serial or 0
+		local remaining={}
+		for _,entry in ipairs(g_pending_kill_logs) do
+			if entry.vehicle_id~=vehicle_id then remaining[#remaining+1]=entry end
+		end
+		g_pending_kill_logs=remaining
+		return
+	end
 	if event_name=='webmap_cache_restore' then
 		local steam_id=args[1] and tostring(args[1]) or nil
 		local parent_vehicle_id=tonumber(args[2])
@@ -683,6 +811,7 @@ add_setting('Game Time (min)','game_time','number',1)
 add_setting('Order Command Enabled (in battle)','order_enabled','boolean')
 add_setting('TPS Enabled (in battle)','tps_enabled','boolean')
 add_setting('Nameplate Enabled (in battle)','nameplate_enabled','boolean')
+add_setting('Debug Log (vehicle operation messages)','debug_log','boolean')
 add_setting('Player Damage (in battle)','player_damage','boolean')
 add_setting('Show Friends on map','show_friends','boolean')
 add_setting('Auto standby','auto_standby','boolean')
@@ -730,6 +859,7 @@ g_default_savedata={
 	order_enabled		=property.checkbox("Order Command Enabled (in battle)", true),
 	tps_enabled			=property.checkbox("Third Person Enabled (in battle)", true),
 	nameplate_enabled	=property.checkbox("Nameplate Enabled (in battle)", true),
+	debug_log			=property.checkbox("Debug Log (vehicle operation messages)", false),
 	player_damage		=property.checkbox("Player Damage Enabled (in battle)", false),
 	show_friends		=property.checkbox("Show Friends on map", true),
 	auto_standby		=property.checkbox("Auto Standby after battle", true),
@@ -1193,7 +1323,7 @@ g_commands={
 			end
 			server.setGroupPos(vehicle.group_id, order_target)
 			requestWebMapVehicleCache(peer_id, vehicle)
-			announce('Vehicle ordered.', peer_id)
+			debugAnnounce('Vehicle ordered.', peer_id)
 		end,
 	},
 	{
@@ -1215,7 +1345,7 @@ g_commands={
 			end
 
 			plannedDespawnVehicleGroup(vehicle.group_id,{vehicle.vehicle_id})
-			announce('Your vehicle group has been removed.', peer_id)
+			debugAnnounce('Your vehicle group has been removed.', peer_id)
 		end,
 	},
 	{
@@ -3654,6 +3784,7 @@ function onTick()
 	processPendingExplicitDespawns()
 	processPendingFinishedDeadGroups()
 	updateWebMapRestoreLinks()
+	updatePendingKillLogs()
 	updatePendingCenterFlagSpawns()
 	if g_iff_layout_dirty then updateIffLayout() end
 
@@ -4170,6 +4301,7 @@ end
 
 function onVehicleDespawn(vehicle_id, peer_id)
 	vehicle_id=vehicle_id//1|0
+	g_weapon_link_checked[vehicle_id]=nil
 	local vehicle=findVehicle(vehicle_id)
 	local contact=g_ciws_contacts[vehicle_id]
 	local group_id=(vehicle and vehicle.group_id) or (contact and contact.group_id)
@@ -4220,6 +4352,11 @@ function onVehicleSpawn(vehicle_id, peer_id, x, y, z, cost, group_id)
 			setSpawnedVehicleOwner(steam_id, vehicle_id, nil)
 			g_spectator_cache_requests[vehicle_id]=peer_id
 		end
+	end
+	-- SGAC でチームに入っているプレイヤーが親ビークルをスポーンしたら、WebMap に WeaponLink の確認を頼む。
+	-- WebMap はリンク一覧が 0 件のときだけ全員に警告する。
+	if vehicle_id==parent_id and peer_id>=0 then
+		requestWebMapWeaponLinkCheck(peer_id, vehicle_id)
 	end
 	-- cache restore 成功イベントで保留した親ビークルなら、スポーン完了を契機に所有者を再紐付けする。
 	tryLinkRestoredVehicle(vehicle_id)
@@ -4285,6 +4422,34 @@ function onVehicleDamaged(vehicle_id, damage_amount, voxel_x, voxel_y, voxel_z, 
 
 	vehicle.damage_in_frame=vehicle.damage_in_frame+damage_amount
 	g_player_status_dirty=true
+end
+
+-- チャットに "mm o" / "Mm o" / "/mm o" と打たれたときも "?mm o" と同じに扱う。
+-- 先頭が "?" のものはゲームが onCustomCommand に渡すので対象にしない(二重実行を避ける)。
+-- 2語目が既存のコマンド名・別名のときだけ実行し、"mm 了解" のような普通の会話は無視する。
+function onChatMessage(sender_peer_id, sender_name, message)
+	if type(message)~='string' then return end
+	local text=message:gsub('^%s+',''):gsub('%s+$','')
+	if text:sub(1,1)=='/' then text=text:sub(2):gsub('^%s+','') end
+	local tokens={}
+	for token in text:gmatch('%S+') do tokens[#tokens+1]=token end
+	if #tokens<2 or tokens[1]:lower()~='mm' then return end
+	local sub_command=tokens[2]
+	if sub_command~='iff' and not findCommand(sub_command) then
+		local lower=sub_command:lower()
+		if not findCommand(lower) then return end
+		sub_command=lower
+	end
+	local peer_id=sender_peer_id//1|0
+	local is_admin,is_auth=false,false
+	for _,player_info in pairs(server.getPlayers()) do
+		if player_info.id==peer_id then
+			is_admin=player_info.admin==true
+			is_auth=player_info.auth==true
+			break
+		end
+	end
+	onCustomCommand('?mm '..table.concat(tokens,' ',2), peer_id, is_admin, is_auth, '?mm', sub_command, table.unpack(tokens,3))
 end
 
 function onCustomCommand(full_message, peer_id, is_admin, is_auth, command, sub_command, ...)
@@ -4512,10 +4677,77 @@ function leave(peer_id)
 	server.command(cmd)
 end
 
+-- シャッフル結果を全員に知らせる。before は {[peer_id]=シャッフル前のチーム名}（なければ新規参加扱い）。
+function announceShuffleResult(before)
+	local entries={}
+	local name_width,team_width=0,0
+	local team_members={}
+	local team_order={}
+	for _,team in ipairs(g_default_teams) do team_order[#team_order+1]=team end
+	for peer_id,player in pairs(g_players) do
+		local name=tostring(player.name)
+		entries[#entries+1]={id=peer_id,name=name,team=player.team,prev=before[peer_id]}
+		name_width=math.min(99,math.max(name_width,#name))
+		team_width=math.min(99,math.max(team_width,#tostring(player.team),#tostring(before[peer_id] or '')))
+		if not team_members[player.team] then
+			team_members[player.team]={}
+			local known=false
+			for _,team in ipairs(team_order) do if team==player.team then known=true end end
+			if not known then team_order[#team_order+1]=player.team end
+		end
+	end
+	table.sort(entries,function(a,b)
+		if a.name~=b.name then return a.name<b.name end
+		return a.id<b.id
+	end)
+	-- 「元 -> 先」ごとに名前をまとめる。シャッフル前にチームがなかった人は "New" として扱う。
+	local groups,group_order={},{}
+	local function group_key(prev,team) return (prev or 'New')..' -> '..team end
+	local function add_group(prev,team)
+		local key=group_key(prev,team)
+		if not groups[key] then groups[key]={}; group_order[#group_order+1]=key end
+		return groups[key]
+	end
+	for _,from in ipairs(team_order) do
+		for _,to in ipairs(team_order) do
+			if from~=to then add_group(from,to) end
+		end
+	end
+	for _,to in ipairs(team_order) do add_group(nil,to) end
+	local moved_count=0
+	for _,e in ipairs(entries) do
+		table.insert(team_members[e.team],e.name)
+		if e.prev~=e.team then
+			table.insert(add_group(e.prev,e.team),e.name)
+			moved_count=moved_count+1
+		end
+	end
+	announce('===== Teams Shuffled =====',-1)
+	if moved_count==0 then
+		announce('No one moved.',-1)
+	end
+	for _,key in ipairs(group_order) do
+		local names=groups[key]
+		if #names>0 then
+			announce(key..' ('..#names..')',-1)
+			announce('  '..table.concat(names,', '),-1)
+		end
+	end
+	announce('===== New Teams =====',-1)
+	for _,team in ipairs(team_order) do
+		local members=team_members[team]
+		if members then
+			announce(string.format('%-'..team_width..'s (%d): %s',team,#members,table.concat(members,', ')),-1)
+		end
+	end
+end
+
 function shuffle(team_count, exec_peer_id)
 	local peer_ids={}
+	local before={}
 	for peer_id,player in pairs(g_players) do
 		player.ready=false
+		before[peer_id]=player.team
 		table.insert(peer_ids, peer_id)
 	end
 
@@ -4529,7 +4761,6 @@ function shuffle(team_count, exec_peer_id)
 		local peer_id=peer_ids[pick]
 		local team=g_default_teams[1+(i-1)%team_count]
 		g_players[peer_id].team=team
-		announce('You joined to '..team..'.', peer_id)
 		-- WebMapAddon
 		if g_has_webmap then
 			local vehicle=findVehicle(g_players[peer_id].vehicle_id)
@@ -4545,13 +4776,16 @@ function shuffle(team_count, exec_peer_id)
 	g_team_status_dirty=true
 	ciwsInvalidateFriendlies()
 	g_player_status_dirty=true
+	announceShuffleResult(before)
 end
 
 function shuffle2(team_count, exec_peer_id)
 	-- Constrained shuffle with history and multi-team support
 	local peer_list = {}
+	local before = {}
 	for peer_id, player in pairs(g_players) do
 		player.ready = false
+		before[peer_id] = player.team
 		table.insert(peer_list, peer_id)
 	end
 	if #peer_list < 1 then
@@ -4632,7 +4866,6 @@ function shuffle2(team_count, exec_peer_id)
 		local teamName = teamNames[t]
 		for _, pid in ipairs(chosen.teams[t]) do
 			g_players[pid].team = teamName
-			announce('You joined to '..teamName..'.', pid)
 			if g_has_webmap then
 				local vehicle = findVehicle(g_players[pid].vehicle_id)
 				if vehicle and vehicle.alive then
@@ -4656,7 +4889,7 @@ function shuffle2(team_count, exec_peer_id)
 	while #g_savedata.shuffle_history > SHUFFLE_HISTORY_K do table.remove(g_savedata.shuffle_history) end
 
 	--全体にシャッフル完了を通知
-	announce('Teams shuffled!', -1)
+	announceShuffleResult(before)
 
 end
 
@@ -4686,11 +4919,13 @@ function dismiss(team, peer_id)
 	end
 end
 
-function kill(peer_id)
+function kill(peer_id, known_vehicle_id)
 	if not g_in_game then return end
 	local player=g_players[peer_id]
 	if not player or not player.alive then return end
 	local vehicle_id=player.vehicle_id
+	-- 車両の撃破で呼ぶ側は、先に player.vehicle_id を -1 にするため、撃破された車両の ID を known_vehicle_id で渡す（WebMap のキルログとの照合に使う）。
+	local killed_vehicle_id=known_vehicle_id or vehicle_id
 	player.alive=false
 	player.vehicle_id=-1
 	if not player.awaiting_vehicle and isVipPlayer(player) then
@@ -4713,7 +4948,7 @@ function kill(peer_id)
 		end
 	end
 
-	notify('Kill Log', player.name..' is dead.', 9, -1)
+	requestKillLog(player.name, killed_vehicle_id)
 	g_finish_dirty=true
 end
 
@@ -6082,6 +6317,8 @@ function clearDebugVehicle(vehicle_id)
 	g_team_status_dirty=true
 	ciwsInvalidateFriendlies()
 	g_player_status_dirty=true
+	-- 擬似プレイヤーが生存者の数から外れるので、勝敗判定をやり直す。
+	if g_in_game then g_finish_dirty=true end
 end
 
 -- debug1 用: 実プレイヤーを g_players に追加せず、車両だけを試合管理へ参加させる。
@@ -6227,7 +6464,7 @@ function registerVehicle(vehicle_id,player)
 	rememberGroupVehicle(data.group_id,vehicle_id)
 
 	if not player.is_debug_vehicle_player then
-		announce("Vehicle registered. Voxels:"..tostring(component_data.voxels//1|0), player.id)
+		debugAnnounce("Vehicle registered. Voxels:"..tostring(component_data.voxels//1|0), player.id)
 	end
 
 	local name=data.name=='' and 'Vehicle' or data.name
@@ -6514,6 +6751,8 @@ function updateVehicle(vehicle)
 	end
 	if g_in_game then
 		beginDeadGroup(vehicle_id,vehicle.player and vehicle.player.team,death_reason or 'vehicle_destroyed',vehicle.group_id,nil,vehicle.player)
+		-- debug1 の擬似プレイヤーの車両が撃破されたときも、勝敗判定を行う（擬似プレイヤーは kill() を通らないため）。
+		if vehicle.player and vehicle.player.is_debug_vehicle_player then g_finish_dirty=true end
 	end
 
 	-- explode
@@ -6534,7 +6773,7 @@ function updateVehicle(vehicle)
 			end
 
 			player.vehicle_id=-1
-			kill(peer_id)
+			kill(peer_id,vehicle_id)
 		end
 	end
 
@@ -6769,15 +7008,26 @@ function checkFinish()
 	if not g_in_game then return end
 	local team_aliver_counts={}
 	local any=false
-	for _,player in pairs(g_players) do
+	local function countPlayer(player,alive)
 		-- Logout は車両HP表示のために状態を保持するが、勝敗判定上は生存者ではない。
 		-- VIP が撃破されたチーム、空母が撃沈された（HP 0）チームも、生存者数 0 として敗北扱いにする。
 		local defeated_by_vip=g_vip.defeated_teams[player.team]
 		local defeated=defeated_by_vip or isAircraftCarrierDestroyed(player.team)
-		local add=player.alive and not player.awaiting_vehicle and not player.logged_out and not defeated and 1 or 0
+		local add=alive and not player.awaiting_vehicle and not player.logged_out and not defeated and 1 or 0
 		local count=team_aliver_counts[player.team]
 		team_aliver_counts[player.team]=count and (count+add) or add
 		any=true
+	end
+	for _,player in pairs(g_players) do
+		countPlayer(player,player.alive)
+	end
+	-- debug1 の擬似プレイヤー（車両だけの BLUE）も、車両が生きている間は生存者として数える。
+	-- 以前は数えなかったため、debug1 の車両だけでは試合の終了処理を確かめられなかった。
+	for vehicle_id,player in pairs(g_debug_vehicle_players) do
+		local vehicle=findVehicle(vehicle_id)
+		if vehicle and vehicle.player==player then
+			countPlayer(player,player.alive and vehicle.alive)
+		end
 	end
 	if not any then
 		finishGame(false)
@@ -6792,7 +7042,19 @@ function checkFinish()
 			alive_team_name=team_name
 		end
 	end
-	if alive_team_count>1 then return end
+	if alive_team_count>1 then
+		g_finish_due=nil
+		return
+	end
+
+	-- 勝敗が決まっても、すぐには終了処理を行わず FINISH_DELAY_TICKS 待つ。その間も毎 tick 判定し直す。
+	local now=g_game_tick_serial or 0
+	if not g_finish_due then g_finish_due=now+FINISH_DELAY_TICKS end
+	if now<g_finish_due then
+		g_finish_dirty=true
+		return
+	end
+	g_finish_due=nil
 
 	finishGame(false)
 	if alive_team_count==1 then
@@ -6813,6 +7075,9 @@ function checkFinish()
 end
 
 function startGame()
+	g_finish_due=nil
+	g_kill_counts={}
+	g_kill_summary_due=nil
 	g_in_game=true
 	g_in_countdown=false
 	g_pause=false
@@ -6864,6 +7129,7 @@ end
 
 function finishGame(is_abort)
 	local was_in_game=g_in_game
+	g_finish_due=nil
 	g_in_game=false
 	g_in_countdown=false
 	g_pause=false
@@ -6936,6 +7202,12 @@ function finishGame(is_abort)
 	queueServerCommand("?cleanup",g_cleanup_notice_ticks)
 	-- 終了・中止・時間切れを含む全終了経路で表示を即時解除する。
 	sendWebMapBattleArea(true)
+	-- 試合が終わったら、プレイヤーごとのキル数を出す（0 キルは出さない）。中止のときは出さない。
+	if was_in_game and not is_abort then
+		g_kill_summary_due=(g_game_tick_serial or 0)+KILL_SUMMARY_DELAY_TICKS
+	else
+		g_kill_counts={}
+	end
 end
 
 function setSettingsToBattle()
@@ -8181,6 +8453,11 @@ function announce(text, peer_id)
 	server.announce('[Matchmaker]', text, peer_id)
 end
 
+-- 車両操作の成功通知など、通常運用では不要なログ。設定 debug_log が true のときだけ出す（失敗・拒否は announce で常に出す）。
+function debugAnnounce(text, peer_id)
+	if g_savedata.debug_log then announce(text, peer_id) end
+end
+
 function notify(title, text, type, peer_id)
 	server.notify(-1, title, text, type)
 	announce(title..'\n'..text, peer_id)
@@ -8867,6 +9144,20 @@ function trim(str, max_width_option)
 	end
 	return str
 end
+-- 文字列の表示幅（getWidth の合計）。
+function getTextWidth(str)
+	local w=0
+	for i=1,#str do w=w+getWidth(str:byte(i)) end
+	return w
+end
+
+-- 表示幅が target_width に最も近くなるよう、末尾に空白を足す。
+function padTextToWidth(str,target_width)
+	local space_width=getWidth(string.byte(' '))
+	local count=math.max(0,math.floor((target_width-getTextWidth(str))/space_width+0.5))
+	return str..string.rep(' ',count)
+end
+
 function getWidth(char_byte)
 	local idx=char_byte-31
 	return idx>0 and idx<=#cwl and cwl[idx] or cwl[1]
