@@ -163,6 +163,18 @@ function requestWebMapVehicleCache(peer_id, vehicle)
 	server.command('?wm cache vehicle '..tostring(vehicle.vehicle_id)..' '..steam_id)
 end
 
+-- SGAC でチームに入っているプレイヤーの親ビークル(スポーン・?mm order による復元)の WeaponLink 確認を WebMap に頼む。
+-- WebMap はリンク一覧が 0 件のときだけ全員に警告する。同じ車両には 1 回だけ頼む。
+g_weapon_link_checked={} -- {[vehicle_id]=true}
+function requestWebMapWeaponLinkCheck(peer_id, vehicle_id)
+	if not g_has_webmap or g_savedata.game_mode_sjac~=false then return end
+	local player=g_players[peer_id]
+	if not player or g_weapon_link_checked[vehicle_id] then return end
+	g_weapon_link_checked[vehicle_id]=true
+	local owner_name=tostring(player.name or peer_id):gsub('%s','_')
+	queueServerCommand('?wm weapon_link_check '..tostring(vehicle_id)..' '..owner_name,1)
+end
+
 function requestWebMapVehicleRestore(peer_id)
 	if not g_has_webmap then return false end
 	local steam_id=getPlayerSteamId(peer_id)
@@ -395,6 +407,7 @@ function tryLinkRestoredVehicle(parent_vehicle_id)
 		setSpawnedVehicleOwner(request.steam_id, parent_vehicle_id, vehicle.name)
 		g_spectator_cache_requests[parent_vehicle_id]=nil
 		if g_has_webmap then bindVehicleTeamToWebMap(parent_vehicle_id, player.team) end
+		requestWebMapWeaponLinkCheck(peer_id, parent_vehicle_id)
 		g_webmap_restore_link_requests[parent_vehicle_id]=nil
 		g_player_status_dirty=true
 		debugAnnounce('Vehicle restored.', peer_id)
@@ -4288,6 +4301,7 @@ end
 
 function onVehicleDespawn(vehicle_id, peer_id)
 	vehicle_id=vehicle_id//1|0
+	g_weapon_link_checked[vehicle_id]=nil
 	local vehicle=findVehicle(vehicle_id)
 	local contact=g_ciws_contacts[vehicle_id]
 	local group_id=(vehicle and vehicle.group_id) or (contact and contact.group_id)
@@ -4341,9 +4355,8 @@ function onVehicleSpawn(vehicle_id, peer_id, x, y, z, cost, group_id)
 	end
 	-- SGAC でチームに入っているプレイヤーが親ビークルをスポーンしたら、WebMap に WeaponLink の確認を頼む。
 	-- WebMap はリンク一覧が 0 件のときだけ全員に警告する。
-	if g_has_webmap and g_savedata.game_mode_sjac==false and vehicle_id==parent_id and peer_id>=0 and g_players[peer_id] then
-		local owner_name=tostring(g_players[peer_id].name or peer_id):gsub('%s','_')
-		queueServerCommand('?wm weapon_link_check '..tostring(vehicle_id)..' '..owner_name,1)
+	if vehicle_id==parent_id and peer_id>=0 then
+		requestWebMapWeaponLinkCheck(peer_id, vehicle_id)
 	end
 	-- cache restore 成功イベントで保留した親ビークルなら、スポーン完了を契機に所有者を再紐付けする。
 	tryLinkRestoredVehicle(vehicle_id)

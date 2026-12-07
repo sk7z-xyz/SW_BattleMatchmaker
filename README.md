@@ -718,7 +718,7 @@ IFF アンテナの電波範囲は 20km です。`?mm flag` で RED / BLUE の�
 - SJAC / SGAC 切り替え時の ground mode
 - 自分がスポーンした車両と `order` 済み車両の復元キャッシュ
 - RED / BLUE / CENTER の旗車両 ID と CENTER 半径による戦闘エリア同期
-- SGAC でチームに入っているプレイヤーが親ビークルをスポーンしたときの WeaponLink の確認依頼（`?wm weapon_link_check <vehicle_id> <プレイヤー名>`、名前の空白は `_`）。WebMap が武器リンクの一覧を受け取り、リンクが 0 件だったときだけ、全員へ `[WARNING] <名前>'s vehicle has no WeaponLink (0 links). ...` を出す。一覧が 30 秒以内に届かないときは何も出さない
+- SGAC でチームに入っているプレイヤーが親ビークルをスポーンしたとき・`?mm order` で復元したときの WeaponLink の確認依頼（`?wm weapon_link_check <vehicle_id> <プレイヤー名>`、名前の空白は `_`）。WebMap が武器リンクの一覧を受け取り、リンクが 0 件だったときだけ、全員へ `[WARNING] <名前>'s vehicle has no WeaponLink (0 links). ...` を出す。一覧が 30 秒以内に届かないときは何も出さない
 - 撃破車両の削除予定（`?wm cleanup_despawn`）と発射元の保持秒数（`?wm missile_keep_sec`）。詳細は下の「撃破車両の予定削除と発射元の保持」
 
 WebMap 車両キャッシュは SteamID64 単位です。登録車両が Matchmaker 側に見つからない状態で `?mm order` を実行すると、同じスクリプトセッション中に登録成功したキャッシュだけを使い、正面 8 m・上方 2 mへ復元要求を送ります。Lua 再読み込み前の Bridge 側キャッシュは意図的に使用しません。復元車両は最大 600 tick、ロード完了と親車両の登録を再試行します。
