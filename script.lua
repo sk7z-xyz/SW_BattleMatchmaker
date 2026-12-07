@@ -4424,6 +4424,34 @@ function onVehicleDamaged(vehicle_id, damage_amount, voxel_x, voxel_y, voxel_z, 
 	g_player_status_dirty=true
 end
 
+-- チャットに "mm o" / "Mm o" / "/mm o" と打たれたときも "?mm o" と同じに扱う。
+-- 先頭が "?" のものはゲームが onCustomCommand に渡すので対象にしない(二重実行を避ける)。
+-- 2語目が既存のコマンド名・別名のときだけ実行し、"mm 了解" のような普通の会話は無視する。
+function onChatMessage(sender_peer_id, sender_name, message)
+	if type(message)~='string' then return end
+	local text=message:gsub('^%s+',''):gsub('%s+$','')
+	if text:sub(1,1)=='/' then text=text:sub(2):gsub('^%s+','') end
+	local tokens={}
+	for token in text:gmatch('%S+') do tokens[#tokens+1]=token end
+	if #tokens<2 or tokens[1]:lower()~='mm' then return end
+	local sub_command=tokens[2]
+	if sub_command~='iff' and not findCommand(sub_command) then
+		local lower=sub_command:lower()
+		if not findCommand(lower) then return end
+		sub_command=lower
+	end
+	local peer_id=sender_peer_id//1|0
+	local is_admin,is_auth=false,false
+	for _,player_info in pairs(server.getPlayers()) do
+		if player_info.id==peer_id then
+			is_admin=player_info.admin==true
+			is_auth=player_info.auth==true
+			break
+		end
+	end
+	onCustomCommand('?mm '..table.concat(tokens,' ',2), peer_id, is_admin, is_auth, '?mm', sub_command, table.unpack(tokens,3))
+end
+
 function onCustomCommand(full_message, peer_id, is_admin, is_auth, command, sub_command, ...)
 	peer_id=peer_id//1|0
 	if command=='?event' then
