@@ -312,7 +312,7 @@ RED / BLUE 旗を手動または自動配置する際、配置先のタイル名
 - `?cleanup` コマンドを 5 tick 遅れて発行
 - `auto_battle=true` かつ中止ではない場合、自動バトル準備を予約
 
-試合は、生存者のいるチームが 1 つ以下になった時点で終了します（`checkFinish`）。その時点で飛翔中のミサイルは勝敗に含めず、撃破後の維持は打ち切ります。撃破グループの車両の削除は、WebMap 連携時は 5 tick 遅れて行い（削除予定の通知を先に送るため）、WebMap が未検出なら次の tick に行います。保留中の明示削除は取り消さず、削除時刻を「既存の予定」と「終了処理の時点から 6 tick 後」のうち遅いほうにします。そのため、予定より早かった車両も終了処理の通知から 5 tick 以上後に削除されます。
+試合は、生存者のいるチームが 1 つ以下になってから 1 秒（`FINISH_DELAY_TICKS`＝60 tick）後に終了します（`checkFinish`）。この 1 秒は、WebMap のキルログなど遅れて届く情報を待つためで、その間も毎 tick 判定し直します（その間に結果が変われば、その結果で終了します）。時間切れ・Admin による中止・参加者 0 件による中断は、この待ちを入れず即時に終了します。終了した時点で飛翔中のミサイルは勝敗に含めず、撃破後の維持は打ち切ります。撃破グループの車両の削除は、WebMap 連携時は 5 tick 遅れて行い（削除予定の通知を先に送るため）、WebMap が未検出なら次の tick に行います。保留中の明示削除は取り消さず、削除時刻を「既存の予定」と「終了処理の時点から 6 tick 後」のうち遅いほうにします。そのため、予定より早かった車両も終了処理の通知から 5 tick 以上後に削除されます。
 
 本スクリプトは試合開始時に `infinite_ammo` を無効化しないため、待機処理で有効になった値はそのままです。
 
@@ -502,7 +502,7 @@ IFF 5 コマンドには、現行 `script.lua` 上で Auth / Admin 条件があ�
 | `?mm dismiss [チーム名]` | なし | 試合前かつカウントダウン外で、指定名と完全一致するチームの全員を除外します。 |
 | `?mm vip [RED\|BLUE\|OFF] (peer_id)` | なし | RED または BLUE の参加者を VIP に指定します。チーム指定は RED なら `r` / `re` / `red`、BLUE なら `b` / `bl` / `blu` / `blue` も使えます。VIP が撃破されると、その所属チームは敗北扱いになります。VIP のステータスポップアップ名には `[VIP]` を付加します。`OFF` で解除します。VIP 指定は SteamID64 で Lua セッション単位に管理され、初期値は OFF です。 |
 | `?mm reset` | なし | 全プレイヤー・登録車両情報を空にし、補給・旗（連動する空母を含む）を削除して終了処理を実行します。手動スポーンの空母は残ります。 |
-| `?mm debug1` | なし | 管理中の無人車両を BLUE の疑似プレイヤーとして登録し、HP・ステータスを表示します。実プレイヤー乗車中の車両は除外し、未ロード車両はロード時に再試行します。疑似プレイヤーは Ready 判定、勝敗判定、シャッフルの参加者には含めません。 |
+| `?mm debug1` | なし | 管理中の無人車両を BLUE の疑似プレイヤーとして登録し、HP・ステータスを表示します。実プレイヤー乗車中の車両は除外し、未ロード車両はロード時に再試行します。疑似プレイヤーは Ready 判定とシャッフルの参加者には含めません。勝敗判定では、車両が生きている間だけ BLUE の生存者として数えます（試合の終了処理を debug1 の車両だけでも確かめられます）。 |
 | `?mm clear_supply` | なし | 全補給オブジェクトを削除します。待機中は同時に全旗も削除します。 |
 | `?mm flag [名前] (x) (z) (y)` | `?mm f [名前] (x) (z) (y)` | X/Z は両方指定するか両方省略します。省略時は実行者の正面 8 m・上方 9 mを配置候補とします。RED / BLUE の配置先が海タイルまたは地表高度 0 m 未満なら、空母用高度で連動空母と甲板上の旗を配置します。 |
 | `?mm swap_flag` | `?mm sf` | RED と BLUE の割り当てと `tp` 用座標を交換します。連動する空母の位置は動かしません。両方の旗が存在する場合だけ実行します。 |
@@ -534,6 +534,26 @@ IFF 5 コマンドには、現行 `script.lua` 上で Auth / Admin 条件があ�
 VIP は `peer_id` ではなく SteamID64 で識別するため、再接続後も同じプレイヤーとして扱います。指定は Lua セッション中維持され、試合終了後も解除されません。ステータスポップアップには `[VIP]` を付加します。IFF の名前送信では形式上の制約により `vip_` を付加し、送信できる名前部分は最大 6 文字です。
 
 ### シャッフル仕様
+
+#### 結果の表示
+
+`shuffle` と `shuffle2` は、終了時に全員へ次の形でチャットに結果を出します。以前の個人宛て `You joined to <team>.` と `Teams shuffled!` は出しません。
+
+```text
+[Matchmaker] ===== Teams Shuffled =====
+[Matchmaker] RED -> BLUE (3)
+[Matchmaker]   Alice, Bob, Carol
+[Matchmaker] BLUE -> RED (2)
+[Matchmaker]   Dave, Eve
+[Matchmaker] New -> RED (1)
+[Matchmaker]   Frank
+[Matchmaker] ===== New Teams =====
+[Matchmaker] RED  (5): Grace, Dave, Heidi, Frank, Eve
+[Matchmaker] BLUE (5): Ivan, Alice, Bob, Carol, Judy
+```
+
+- `A -> B (n)` は、チーム A から B へ移った人です。`New -> B` は、シャッフル前にチームがなかった人です。誰も動かなければ `No one moved.` を出します。
+- 並び順は名前順です。
 
 #### `shuffle`
 
@@ -778,6 +798,7 @@ WebMap の `finish_SJAC` / `finish_SGAC` は生存チーム判定による勝利
 | `order_enabled` | boolean | `true` | 非 Pause の試合中に `order` を許可。試合前と Pause 中は値に関係なく許可。 |
 | `tps_enabled` | boolean | `true` | 試合中のキャラクター・車両三人称視点。 |
 | `nameplate_enabled` | boolean | `true` | 試合中のネームプレート。残り 5 分で強制的に true。 |
+| `debug_log` | boolean | `false` | 車両操作の成功通知（`Vehicle ordered.`・`Vehicle restored.`・`Vehicle restore requested.`・`Vehicle registered. Voxels:`・`Your vehicle group has been removed.`）をチャットに出す。失敗・拒否のメッセージは設定に関係なく常に出る。 |
 | `player_status` | integer, 0～1 | 0 | 0=通常の詳細表示、1=チーム別の名前・HPコンパクト表示。変更時にステータス UI を更新。 |
 | `player_damage` | boolean | `false` | 試合中のプレイヤーダメージ。 |
 | `show_friends` | boolean | `true` | Matchmaker 独自の味方・終盤全車両マップ表示。 |
