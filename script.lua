@@ -4339,6 +4339,12 @@ function onVehicleSpawn(vehicle_id, peer_id, x, y, z, cost, group_id)
 			g_spectator_cache_requests[vehicle_id]=peer_id
 		end
 	end
+	-- SGAC でチームに入っているプレイヤーが親ビークルをスポーンしたら、WebMap に WeaponLink の確認を頼む。
+	-- WebMap はリンク一覧が 0 件のときだけ全員に警告する。
+	if g_has_webmap and g_savedata.game_mode_sjac==false and vehicle_id==parent_id and peer_id>=0 and g_players[peer_id] then
+		local owner_name=tostring(g_players[peer_id].name or peer_id):gsub('%s','_')
+		queueServerCommand('?wm weapon_link_check '..tostring(vehicle_id)..' '..owner_name,1)
+	end
 	-- cache restore 成功イベントで保留した親ビークルなら、スポーン完了を契機に所有者を再紐付けする。
 	tryLinkRestoredVehicle(vehicle_id)
 end
