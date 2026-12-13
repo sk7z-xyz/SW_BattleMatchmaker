@@ -2078,7 +2078,7 @@ function assignGroundBase(peer_id)
 		return false
 	end
 
-	local base = ground_base[math.random(1, #ground_base)]
+	local base = pickGroundBase()
 	local points = base and base.points
 	if not points or not points[1] or not points[2] then
 		announce('Invalid ground base configuration.', peer_id)
@@ -2091,8 +2091,41 @@ function assignGroundBase(peer_id)
 	spawnFlagAtAdjustedAltitude(peer_id, 'RED', red.x, red.z, red.y, 10)
 	spawnFlagAtAdjustedAltitude(peer_id, 'BLUE', blue.x, blue.z, blue.y, 10)
 
+	g_savedata.last_ground_base = base.name
 	announce('Ground base assigned: RED='..tostring(red.name)..' BLUE='..tostring(blue.name), -1)
 	return true
+end
+
+-- 前回のペアと中点がこれより近いペアは、シャッフルで選ばない(m)。
+g_ground_base_min_shift = 3000
+
+function groundBaseCenter(base)
+	local points = base and base.points
+	if not points or not points[1] or not points[2] then return nil end
+	return ((tonumber(points[1].x) or 0) + (tonumber(points[2].x) or 0)) / 2,
+		((tonumber(points[1].z) or 0) + (tonumber(points[2].z) or 0)) / 2
+end
+
+-- 前回と同じペアと、前回の中点から g_ground_base_min_shift 未満のペアを除いて選ぶ。
+-- 候補がなくなったら、前回と同じペアだけを除いて選ぶ。
+function pickGroundBase()
+	local last
+	for _, base in ipairs(ground_base) do
+		if g_savedata.last_ground_base ~= nil and base.name == g_savedata.last_ground_base then last = base end
+	end
+	local last_x, last_z = groundBaseCenter(last)
+	local far, other = {}, {}
+	for _, base in ipairs(ground_base) do
+		if base ~= last then
+			table.insert(other, base)
+			local x, z = groundBaseCenter(base)
+			if not last_x or not x or math.sqrt((x - last_x)^2 + (z - last_z)^2) >= g_ground_base_min_shift then
+				table.insert(far, base)
+			end
+		end
+	end
+	local candidates = #far > 0 and far or (#other > 0 and other or ground_base)
+	return candidates[math.random(1, #candidates)]
 end
 
 -- DEBUG ONLY: Remove this function after coordinate verification.

@@ -518,7 +518,7 @@ IFF 5 コマンドには、現行 `script.lua` 上で Auth / Admin 条件があ�
 | `?mm battle_mode [0\|1]` | `?mm bm [0\|1]` | 通常モード 0 / CENTER 縮小戦域 1 を切り替えます。 |
 | `?mm airports_resolve` | なし | X/Z が両方 0 または未設定の航空基地を tile 名から再解決します。 |
 | `?mm shuffle_airbase (範囲m)` | `?mm sa (範囲m)` | RED / BLUE の航空基地を選び、旗を配置します。省略時 20,000 m。 |
-| `?mm shuffle_ground_base` | `?mm sg` | 組み込み地上基地ペアを 1 組選び、RED / BLUE へ割り当てます。 |
+| `?mm shuffle_ground_base` | `?mm sg` | 組み込み地上基地ペアを 1 組選び、RED / BLUE へ割り当てます。前回のペアに近すぎるペアは選びません。 |
 | `?mm debug_ground_base` | `?mm dgb` | デバッグ用。全地上基地点と各ペアの CENTER 円を同時表示します。 |
 | `?mm carrier` | なし | チーム旗とは独立した手動 CVN-78 を 3 区画でスポーンします。プレイヤー実行では約 300 m 前方、または `x z (heading) (y)` を指定します。 |
 | `?mm delete_carrier` | なし | 手動スポーンした空母だけを削除します。旗連動空母は `delete_flag` や旗の再配置で管理します。 |
@@ -617,7 +617,7 @@ VIP は `peer_id` ではなく SteamID64 で識別するため、再接続後も
 
 ペア 6〜14 は、Kashima のサーバーの SGAC で `swap_flag` された旗の位置の組です(2026-09〜11 の試合ログから抜き出し、10 m 単位に丸めました)。
 
-`shuffle_ground_base` は 14 ペアから 1 組をランダムに選びます。高度チェッカーで地表高度を取得し、RED / BLUE 旗を地表から 10 m 上へ配置します。
+`shuffle_ground_base` は 14 ペアから 1 組をランダムに選びます。前回選んだペアと、その中点から 3 km 未満に中点があるペアは選びません(候補がなくなるときは、前回のペアだけを除きます)。高度チェッカーで地表高度を取得し、RED / BLUE 旗を地表から 10 m 上へ配置します。
 
 #### 旗の仕様と注意
 
