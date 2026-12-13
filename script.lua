@@ -731,6 +731,70 @@ ground_base = {
 			{ name = '5-2', x = -1300, z = -5500, y = 0 },
 		},
 	},
+	-- 6 以降: Kashima のサーバーの SGAC で swap_flag された旗の位置の組(2026-09〜11 の試合ログから)。
+	{
+		name = '6',
+		points = {
+			{ name = '6-1', x = 1930, z = -33880, y = 0 },
+			{ name = '6-2', x = -1940, z = -36370, y = 0 },
+		},
+	},
+	{
+		name = '7',
+		points = {
+			{ name = '7-1', x = -1050, z = -3570, y = 0 },
+			{ name = '7-2', x = 4760, z = -5100, y = 0 },
+		},
+	},
+	{
+		name = '8',
+		points = {
+			{ name = '8-1', x = -6270, z = -26730, y = 0 },
+			{ name = '8-2', x = -10510, z = -26250, y = 0 },
+		},
+	},
+	{
+		name = '9',
+		points = {
+			{ name = '9-1', x = -5040, z = -4070, y = 0 },
+			{ name = '9-2', x = -6010, z = -7520, y = 0 },
+		},
+	},
+	{
+		name = '10',
+		points = {
+			{ name = '10-1', x = -8280, z = -29290, y = 0 },
+			{ name = '10-2', x = -6770, z = -31440, y = 0 },
+		},
+	},
+	{
+		name = '11',
+		points = {
+			{ name = '11-1', x = -8060, z = -7080, y = 0 },
+			{ name = '11-2', x = -7480, z = -5500, y = 0 },
+		},
+	},
+	{
+		name = '12',
+		points = {
+			{ name = '12-1', x = -4080, z = -35130, y = 0 },
+			{ name = '12-2', x = -7160, z = -34830, y = 0 },
+		},
+	},
+	{
+		name = '13',
+		points = {
+			{ name = '13-1', x = 5280, z = -3610, y = 0 },
+			{ name = '13-2', x = 3890, z = -6520, y = 0 },
+		},
+	},
+	{
+		name = '14',
+		points = {
+			{ name = '14-1', x = -2930, z = -6770, y = 0 },
+			{ name = '14-2', x = -2020, z = -9320, y = 0 },
+		},
+	},
 }
 
 function generateIffFreqs()
@@ -2014,7 +2078,7 @@ function assignGroundBase(peer_id)
 		return false
 	end
 
-	local base = ground_base[math.random(1, #ground_base)]
+	local base = pickGroundBase()
 	local points = base and base.points
 	if not points or not points[1] or not points[2] then
 		announce('Invalid ground base configuration.', peer_id)
@@ -2027,8 +2091,41 @@ function assignGroundBase(peer_id)
 	spawnFlagAtAdjustedAltitude(peer_id, 'RED', red.x, red.z, red.y, 10)
 	spawnFlagAtAdjustedAltitude(peer_id, 'BLUE', blue.x, blue.z, blue.y, 10)
 
+	g_savedata.last_ground_base = base.name
 	announce('Ground base assigned: RED='..tostring(red.name)..' BLUE='..tostring(blue.name), -1)
 	return true
+end
+
+-- 前回のペアと中点がこれより近いペアは、シャッフルで選ばない(m)。
+g_ground_base_min_shift = 3000
+
+function groundBaseCenter(base)
+	local points = base and base.points
+	if not points or not points[1] or not points[2] then return nil end
+	return ((tonumber(points[1].x) or 0) + (tonumber(points[2].x) or 0)) / 2,
+		((tonumber(points[1].z) or 0) + (tonumber(points[2].z) or 0)) / 2
+end
+
+-- 前回と同じペアと、前回の中点から g_ground_base_min_shift 未満のペアを除いて選ぶ。
+-- 候補がなくなったら、前回と同じペアだけを除いて選ぶ。
+function pickGroundBase()
+	local last
+	for _, base in ipairs(ground_base) do
+		if g_savedata.last_ground_base ~= nil and base.name == g_savedata.last_ground_base then last = base end
+	end
+	local last_x, last_z = groundBaseCenter(last)
+	local far, other = {}, {}
+	for _, base in ipairs(ground_base) do
+		if base ~= last then
+			table.insert(other, base)
+			local x, z = groundBaseCenter(base)
+			if not last_x or not x or math.sqrt((x - last_x)^2 + (z - last_z)^2) >= g_ground_base_min_shift then
+				table.insert(far, base)
+			end
+		end
+	end
+	local candidates = #far > 0 and far or (#other > 0 and other or ground_base)
+	return candidates[math.random(1, #candidates)]
 end
 
 -- DEBUG ONLY: Remove this function after coordinate verification.
