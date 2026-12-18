@@ -3,6 +3,7 @@
 
 g_players={}
 g_popups={}
+g_destroy_popups={} -- 撃破表示: {pos,text,time,ids={[peer_id]=map_id}}
 g_team_stats={}
 g_vehicles={}
 g_team_status_dirty=false
@@ -1627,6 +1628,7 @@ g_commands={
 			end
 			g_players={}
 			g_vehicles={}
+			clearDestroyPopups()
 			g_debug_vehicle_ids={}
 			g_debug_vehicle_players={}
 			g_team_status_dirty=true
@@ -3896,6 +3898,7 @@ function onTick()
 	for i=#g_vehicles,1,-1 do
 		updateVehicle(g_vehicles[i])
 	end
+	updateDestroyPopups()
 
 	if g_in_countdown then
 		if g_timer>0 then
@@ -6711,6 +6714,8 @@ function updateVehicle(vehicle)
 
 	local vehicle_id=vehicle.vehicle_id
 	local death_reason
+	-- 乗り換えで vehicle.player が外れても撃破表示に名前を使えるよう、最後の所有者名を覚える。
+	if vehicle.player and vehicle.player.name then vehicle.last_player_name=vehicle.player.name end
 
 	if vehicle.damage_in_frame>0 then
 		local damage_in_frame=math.min(vehicle.damage_in_frame, g_savedata.max_damage)//1|0
@@ -6876,6 +6881,42 @@ function updateVehicle(vehicle)
 
 	server.setVehicleTooltip(vehicle_id, 'Destroyed')
 	g_player_status_dirty=true
+
+	-- 撃破表示: ビークルは約1秒で消えるので、位置を固定した popup を別に出す。
+	if g_in_game and g_savedata.damage_popup and vehicle.last_player_name and is_success then
+		g_destroy_popups[#g_destroy_popups+1]={
+			pos=vehicle_matrix,
+			text=vehicle.last_player_name..'\nDestroy!',
+			time=180,
+			ids={},
+		}
+	end
+end
+
+function updateDestroyPopups()
+	if #g_destroy_popups==0 then return end
+	local sv_players=server.getPlayers()
+	for i=#g_destroy_popups,1,-1 do
+		local popup=g_destroy_popups[i]
+		popup.time=popup.time-1
+		local x,y,z=matrix.position(popup.pos)
+		for _,sv_player in ipairs(sv_players) do
+			local peer_id=sv_player.id
+			if not popup.ids[peer_id] then popup.ids[peer_id]=server.getMapID() end
+			server.setPopup(peer_id, popup.ids[peer_id], popup.text, popup.time>0, popup.text, x, y+3, z, g_savedata.damage_popup_distance)
+		end
+		if popup.time<=0 then
+			for peer_id,map_id in pairs(popup.ids) do server.removeMapID(peer_id, map_id) end
+			table.remove(g_destroy_popups,i)
+		end
+	end
+end
+
+function clearDestroyPopups()
+	for _,popup in ipairs(g_destroy_popups) do
+		for peer_id,map_id in pairs(popup.ids) do server.removeMapID(peer_id, map_id) end
+	end
+	g_destroy_popups={}
 end
 
 -- WebMapAddon(Called from the Join/Shuffle/Sit event.)
@@ -7623,6 +7664,7 @@ function clearPopups()
 	g_popups={}
 end
 function clearVehiclePopups()
+	clearDestroyPopups()
 	-- g_vehicles の中の vehicle.popup_ids を使って、全ての vehicle popup を消す
 	for i,vehicle in ipairs(g_vehicles) do
 		if vehicle.popup_ids then
