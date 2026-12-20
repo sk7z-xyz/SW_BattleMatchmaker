@@ -5854,6 +5854,7 @@ function restoreDeadGroupRuntimeIndex()
 		-- The game tick counter restarts on script reload. Resend outstanding
 		-- notices before using a fresh five-tick window.
 		record.cleanup_notice_ticks={}
+		record.group_missing_ticks=nil -- 失敗の連続 tick 数は、読み込み直しでは引き継がずに数え直す
 		local remaining=tonumber(record.near_remaining_ticks)
 		if not remaining then
 			local old_start=tonumber(record.start_tick) or 0
@@ -6171,7 +6172,11 @@ function updateDeadGroups()
 			if record.parent_id and record.vehicle_ids[parent_key] then
 				rememberGroupParentPosition(record.group_id,record.parent_id)
 			end
+			trackDeadGroupMissing(record,presence_ok)
 			if presence_ok and not next(record.vehicle_ids or {}) then
+				removeDeadGroupRecord(group_key,record)
+				clearGroupParentIfEmpty(record.group_id)
+			elseif isDeadGroupGone(record,presence_ok) then
 				removeDeadGroupRecord(group_key,record)
 				clearGroupParentIfEmpty(record.group_id)
 			else
@@ -6271,6 +6276,27 @@ local function hasExplicitDespawnForDeadGroup(record)
 	return false
 end
 
+-- getVehicleGroup が失敗し続けたら、グループは消えたとみなす tick 数（1 秒）。明示削除の再試行（g_explicit_despawn_retry_limit=60）と合わせてある。
+DEAD_GROUP_GONE_TICKS=60
+-- 失敗が DEAD_GROUP_GONE_TICKS を超えても、読み込み前などで確定できない車両が残る記録は捨てない。その記録の探索（総当たり）は、この tick おきに間引く。
+DEAD_GROUP_RETRY_TICKS=30
+
+-- getVehicleGroup が失敗した連続 tick 数を数える。確認できたら 0 に戻す（nil）。
+function trackDeadGroupMissing(record,presence_ok)
+	if presence_ok then
+		record.group_missing_ticks=nil
+	else
+		record.group_missing_ticks=(record.group_missing_ticks or 0)+1
+	end
+end
+
+-- グループがゲーム側にもう無く、メンバーとして覚えている車両も無い記録か。
+-- 以前は、グループが消えると getVehicleGroup が失敗し続けて presence_ok が偽のままになり、記録が残って毎 tick、
+-- g_ciws_contacts・g_vehicles の全件を総当たりで探索していた（onTick が約 18 ms）。
+function isDeadGroupGone(record,presence_ok)
+	return not presence_ok and (record.group_missing_ticks or 0)>=DEAD_GROUP_GONE_TICKS and not next(record.vehicle_ids or {})
+end
+
 function processPendingFinishedDeadGroups()
 	local now_ms=type(server.getTimeMillisec)=='function' and server.getTimeMillisec() or nil
 	if type(now_ms)~='number' then now_ms=(g_game_tick_serial or 0)*1000/60 end
@@ -6278,12 +6304,20 @@ function processPendingFinishedDeadGroups()
 		if record.finish_pending then
 			ensureDeadGroupRecordMaps(record)
 			local presence_ok=refreshDeadGroupPresence(record)
-			if presence_ok and not next(record.vehicle_ids) then
+			trackDeadGroupMissing(record,presence_ok)
+			if not presence_ok and record.group_missing_ticks>DEAD_GROUP_GONE_TICKS and record.group_missing_ticks%DEAD_GROUP_RETRY_TICKS~=0 then
+				-- 持ち主を確定できない車両が残る記録。重い探索は DEAD_GROUP_RETRY_TICKS tick に 1 回に間引く。
+			elseif presence_ok and not next(record.vehicle_ids) then
 				removeDeadGroupRecord(group_key,record)
 				clearGroupParentIfEmpty(record.group_id)
 			else
 				local ids=collectDeadGroupMembers(record)
-				if not hasExplicitDespawnForDeadGroup(record) then
+				-- 捨てるのは「メンバーとして覚えている車両が 1 台も無い」ときだけ。getVehicleData が確定できなかった車両
+				-- （読み込み前など。collectDeadGroupMembers は unresolved として record.vehicle_ids に残す）がいるうちは捨てない。
+				if #ids==0 and isDeadGroupGone(record,presence_ok) then
+					removeDeadGroupRecord(group_key,record)
+					clearGroupParentIfEmpty(record.group_id)
+				elseif not hasExplicitDespawnForDeadGroup(record) then
 					requestDeadGroupFinalDelete(record,now_ms,true)
 				end
 				if #ids==0 and presence_ok then
