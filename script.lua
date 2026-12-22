@@ -3,6 +3,8 @@
 
 g_players={}
 g_popups={}
+-- ?mm popup_hide で味方車両のポップアップを隠しているプレイヤー: {[peer_id]=true}。本人の画面にだけ効く。
+g_popup_hide_peers={}
 g_destroy_popups={} -- 撃破表示: {pos,text,time,ids={[peer_id]=map_id}}
 g_team_stats={}
 g_vehicles={}
@@ -1414,6 +1416,20 @@ g_commands={
 		end,
 	},
 	{
+		name='popup_hide',
+		desc='Toggle teammate vehicle popups for yourself only (alias: ph)',
+		auth=true,
+		action=function(peer_id, is_admin, is_auth)
+			if g_popup_hide_peers[peer_id] then
+				g_popup_hide_peers[peer_id]=nil
+				announce('Teammate vehicle popups: shown.', peer_id)
+			else
+				g_popup_hide_peers[peer_id]=true
+				announce('Teammate vehicle popups: hidden.', peer_id)
+			end
+		end,
+	},
+	{
 		name='start',
 		admin=true,
 		action=function(peer_id, is_admin, is_auth)
@@ -2507,6 +2523,7 @@ g_command_aliases={
 	r='ready',
 	o='order',
 	rm='remove',
+	ph='popup_hide',
 	s='start',
 	f='flag',
 	sf='swap_flag',
@@ -4156,6 +4173,7 @@ function onPlayerLeave(steam_id, name, peer_id, admin, auth)
 	local steam_id_64=tostring(steam_id or g_player_steam_ids[peer_id] or '')
 	clearCenterInfoPopups(peer_id)
 	clearBoundaryWarningPopups(peer_id)
+	g_popup_hide_peers[peer_id]=nil
 	if not (g_in_game and logoutPlayer(peer_id, steam_id_64)) then
 		leave(peer_id)
 	end
@@ -6856,6 +6874,11 @@ function updateVehicle(vehicle)
 					end
 					text = text ..damage_text
 					is_show=true
+				end
+				-- ?mm popup_hide を使った閲覧者には、味方車両のポップアップ（名前・距離・ダメージ）を出さない。
+				if is_team_member and g_popup_hide_peers[sv_player.id] then
+					text=''
+					is_show=false
 				end
 			end
 			local popup_height = calcPopupHeight(sv_player.id, vehicle_id)
