@@ -387,6 +387,7 @@ hp_step > 0 の場合、推定HPを hp_step 単位で切り捨て
 - 表示距離は `damage_popup_distance` です。
 - 高さは距離 0 m で 3 m、距離 2,000 m で `damage_popup_max_height` となる線形補間です。
 - `?mm popup_hide`（`?mm ph`）を実行したプレイヤーには、味方車両のポップアップ（名前・距離・ダメージ）を出しません。もう一度実行すると戻ります。本人の画面だけの設定で、敵車両のポップアップは設定どおり表示します。
+- WebMapOverlay で味方の印を表示している間も、本人の画面だけ同じポップアップを隠します。Overlay を止めると戻り、Overlay の異常終了や通信の切断では、最後の指示から 1200 tick（約 20 秒）で戻ります。`?mm popup_hide` の設定とは別に扱うので、どちらかが隠していれば出しません。
 
 ### マップ表示
 
@@ -748,6 +749,14 @@ WebMap 車両キャッシュは SteamID64 単位です。登録車両が Matchma
 WebMap からの応答は、サーバーコマンド `?event webmap_cache_register`、`?event webmap_cache_restore`、`?event webmap_cache_restore_failed` として受け取ります。登録成功で車両名を確定し、復元成功で車両を再登録し、復元失敗でそのプレイヤーのキャッシュを破棄します。WebMap アドオンが発行するもので、プレイヤーが手で実行するコマンドではありません。
 
 WebMap の `finish_SJAC` / `finish_SGAC` は生存チーム判定による勝利・引き分け時だけ送信します。時間切れ、Admin による中止、参加者 0 件による中断の経路では送信しません。
+
+#### 味方のポップアップを隠す連携（WebMapOverlay → WebMap → Matchmaker）
+
+WebMapOverlay が味方の印を出している間、WebMap が次のサーバーコマンドを送ります。プレイヤーが手で打つコマンドではなく、チャットから打っても無視します。
+
+| コマンド | 引数 | 使い道 |
+| --- | --- | --- |
+| `?event webmap_popup_hide` | `<SteamID64> <1または0>` | `1` で本人の画面の味方車両のポップアップを 1200 tick 隠す（届くたびに延長）。`0` で隠すのをやめる。 |
 
 #### キルログの連携（WebMap → Matchmaker）
 
