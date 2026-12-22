@@ -5,6 +5,10 @@ g_players={}
 g_popups={}
 -- ?mm popup_hide で味方車両のポップアップを隠しているプレイヤー: {[peer_id]=true}。本人の画面にだけ効く。
 g_popup_hide_peers={}
+-- WebMapOverlay が味方の印を出している間、同じポップアップを隠しているプレイヤー: {[peer_id]=隠すのをやめる g_game_tick_serial}。
+-- Overlay は 5 秒ごとに送り直す。止まれば（異常終了・切断）、この tick で表示に戻る。
+g_overlay_popup_hide_until={}
+OVERLAY_POPUP_HIDE_TICKS=1200
 g_destroy_popups={} -- 撃破表示: {pos,text,time,ids={[peer_id]=map_id}}
 g_team_stats={}
 g_vehicles={}
@@ -515,6 +519,18 @@ function updatePendingKillLogs()
 		end
 	end
 	g_pending_kill_logs=remaining
+end
+
+-- 形式: ?event webmap_popup_hide <steam_id> <1: 隠す / 0: 隠すのをやめる>。アドオンからだけ受ける（プレイヤーが打っても何もしない）。
+function handleOverlayPopupHide(sender_peer_id, steam_id, hidden)
+	if sender_peer_id~=-1 or (hidden~='1' and hidden~='0') then return end
+	local peer_id=steam_id and findPeerIdBySteamId(steam_id)
+	if not peer_id then return end
+	g_overlay_popup_hide_until[peer_id]=hidden=='1' and (g_game_tick_serial or 0)+OVERLAY_POPUP_HIDE_TICKS or nil
+end
+
+function isOverlayHidingPopups(peer_id)
+	return (g_overlay_popup_hide_until[peer_id] or 0)>(g_game_tick_serial or 0)
 end
 
 function handleWebMapCacheEvent(event_name, ...)
@@ -1422,7 +1438,7 @@ g_commands={
 		action=function(peer_id, is_admin, is_auth)
 			if g_popup_hide_peers[peer_id] then
 				g_popup_hide_peers[peer_id]=nil
-				announce('Teammate vehicle popups: shown.', peer_id)
+				announce(isOverlayHidingPopups(peer_id) and 'Teammate vehicle popups: still hidden by WebMapOverlay.' or 'Teammate vehicle popups: shown.', peer_id)
 			else
 				g_popup_hide_peers[peer_id]=true
 				announce('Teammate vehicle popups: hidden.', peer_id)
@@ -4174,6 +4190,7 @@ function onPlayerLeave(steam_id, name, peer_id, admin, auth)
 	clearCenterInfoPopups(peer_id)
 	clearBoundaryWarningPopups(peer_id)
 	g_popup_hide_peers[peer_id]=nil
+	g_overlay_popup_hide_until[peer_id]=nil
 	if not (g_in_game and logoutPlayer(peer_id, steam_id_64)) then
 		leave(peer_id)
 	end
@@ -4573,6 +4590,10 @@ end
 function onCustomCommand(full_message, peer_id, is_admin, is_auth, command, sub_command, ...)
 	peer_id=peer_id//1|0
 	if command=='?event' then
+		if sub_command=='webmap_popup_hide' then
+			handleOverlayPopupHide(peer_id, ...)
+			return
+		end
 		handleWebMapCacheEvent(sub_command, ...)
 		return
 	end
@@ -6875,8 +6896,8 @@ function updateVehicle(vehicle)
 					text = text ..damage_text
 					is_show=true
 				end
-				-- ?mm popup_hide を使った閲覧者には、味方車両のポップアップ（名前・距離・ダメージ）を出さない。
-				if is_team_member and g_popup_hide_peers[sv_player.id] then
+				-- ?mm popup_hide か WebMapOverlay で隠している閲覧者には、味方車両のポップアップ（名前・距離・ダメージ）を出さない。
+				if is_team_member and (g_popup_hide_peers[sv_player.id] or isOverlayHidingPopups(sv_player.id)) then
 					text=''
 					is_show=false
 				end
